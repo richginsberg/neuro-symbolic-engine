@@ -91,9 +91,10 @@ can veto but never approve, and its answers do not change utilities.
 ## Ingestion
 Sentences are matched against patterns for objectives, resources, projects, limits, ordering and assumptions. Every
 other sentence goes to the discard log as `negative_value` (obsolete, or contradicts a commitment), `zero_value` (filler,
-or a restatement) or `low_value` (colour). A separate detector looks for binding language and for any
-figure or date. A sentence it flags that was neither compiled nor explained, or a compiled sentence whose figures are missing from the
-graph, fails the retention check until a person dismisses it by number. The record is saved in the database with the plan.
+or a restatement) or `low_value` (colour). A separate detector looks for binding language, plainly
+worded decisions, and any figure or date. A sentence it flags that was neither compiled nor explained, or a compiled sentence whose figures are missing from the
+graph, fails the retention check until a person dismisses it by number. The record is saved with the plan, in the
+database and in exported JSON.
 
 Optionally a decision model scores every discard that was not checked against the graph. At 0.35 or more the sentence goes to review. The
 model can add to the review list but not remove from it, so a wrong answer costs a person a glance and never loses content.

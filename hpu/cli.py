@@ -48,7 +48,7 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("file")
     c.add_argument("--out", metavar="PLAN.json", help="write the compiled plan as JSON")
     c.add_argument("--save", action="store_true", help="create the plan database from it")
-    c.add_argument("--accept-loss", action="store_true", help="save even if the retention check fails")
+    c.add_argument("--accept-loss", action="store_true", help="save even if the retention check fails; status and summary keep warning about it")
     c.add_argument("--llm", action="store_true", help="extract with the configured LLM instead of patterns")
     c.add_argument("--decide", action="store_true", help="have the configured decision server double-check every discard")
     c.add_argument("--dismiss", metavar="N,N", default="", help="sentences under review that you have judged not to matter; recorded")
@@ -121,7 +121,9 @@ def build_parser() -> argparse.ArgumentParser:
     add("history", "list changes")
     add("rules", "show the default evaluate instructions")
     add("verify", "compare maintained findings with a full recompute")
-    add("export", "write the plan as JSON").add_argument("file")
+    c = add("export", "write the plan as JSON, with the memo's sentences and discard log if it has them")
+    c.add_argument("file")
+    c.add_argument("--plan-only", action="store_true", help="leave out the memo's sentences and the discard log")
     return p
 
 
@@ -163,6 +165,13 @@ def _summary(s: dict) -> str:
     return "\n".join(lines)
 
 
+def _warn(hpu: HPU) -> None:
+    """On stderr, so that --json output stays clean."""
+    if n := hpu.unresolved:
+        print(f"WARNING: this plan was saved with --accept-loss; memo sentences {', '.join(map(str, n))} were never resolved "
+              "(see 'hpu source')", file=sys.stderr)
+
+
 def run(args: argparse.Namespace) -> int:
     def out(data, text: str) -> None:
         print(json.dumps(data, indent=2, ensure_ascii=False) if args.json else text)
@@ -185,7 +194,9 @@ def run(args: argparse.Namespace) -> int:
         if args.save:
             if not (result.report.retained or args.accept_loss):
                 raise StoreError("not saved: content would be lost. Put it in the memo in other words, use --llm, or --dismiss N,N\n" + result.report.to_text(0))
-            result.hpu().save(args.db)
+            hpu = result.hpu()
+            hpu.save(args.db)
+            _warn(hpu)
         if args.out:
             dump(result, args.out)
         out({**result.report.to_dict(), "document": result.document}, result.report.to_text(10**6 if args.all else 3)
@@ -196,6 +207,8 @@ def run(args: argparse.Namespace) -> int:
     if not Path(args.db).exists():
         raise StoreError(f"no plan at {args.db}; run 'hpu init' first")
     hpu = HPU.load(args.db)
+    if args.cmd in ("status", "summary", "export"):
+        _warn(hpu)
     if args.max_order:
         hpu.max_order = Order.parse(args.max_order)
 
@@ -211,7 +224,7 @@ def run(args: argparse.Namespace) -> int:
         out({"equal": same}, "Findings match a full recompute." if same else "MISMATCH with full recompute.")
         return 0 if same else 1
     elif args.cmd == "export":
-        hpu.save(Path(args.file).with_suffix(".json"))
+        hpu.save(Path(args.file).with_suffix(".json"), source=not args.plan_only)
         out({"file": args.file}, f"Wrote {Path(args.file).with_suffix('.json')}")
     elif args.cmd == "repair":
         report = hpu.repair(decider=DecisionClient.from_env() if args.decide else None, order=args.order, top=args.top, depth=args.depth, beam=args.beam, max_states=args.max_states)

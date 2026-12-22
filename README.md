@@ -67,13 +67,19 @@ commitments. The larger effect is on later work: an edit reads a few nodes, not 
 **Nothing with a figure in it is dropped silently.** A sentence that was not compiled goes to review if it sounds binding, or if it holds
 any amount, date, month or count. The exceptions are sentences that call themselves obsolete, restate a target, or are hearsay about
 one; each is logged with that reason. While anything is under review, the retention check fails and `--save` refuses. You can reword the
-memo, use `--llm`, or judge a sentence yourself with `--dismiss N,N`, which is recorded. (`--accept-loss` skips the check.)
+memo, use `--llm`, or judge a sentence yourself with `--dismiss N,N`, which is recorded. `--accept-loss` saves anyway; `status`, `summary` and `export`
+then warn about the unresolved sentences every time.
 
 The sample memo has two such sentences: an anecdote from October, and a guess about "five or six thousand" signups. The database keeps the
-discard log and the sentences behind every element; `hpu source` shows them.
+discard log and the sentences behind every element; `hpu source` shows them. `hpu export` and `ingest --out` include that record, which holds
+the memo's full text. Use `hpu export --plan-only` for a file to share without it.
 
-A commitment with no figure and no binding word, such as "We are closing the Berlin office", can still be logged as filler.
-**`--decide` closes most of that gap.** It asks the Decision Engine about every discard, except restated targets and superseded sentences,
+**A commitment with no figure can still be missed.** Plain wordings go to review: "We are closing the Berlin office", "Headcount is frozen",
+"needs legal sign-off", "one more seller". Unusual ones do not: of 14 commitments written after that rule was fixed, it caught 1, missing for example
+"The free tier goes away". So the report counts the discards that nobody double-checked, even when the retention check passes. Read them
+with `--all`, or use `--decide`.
+
+**`--decide` closes most of that gap.** It caught 13 of those 14 and flagged none of 13 harmless sentences. It asks the Decision Engine about every discard, except restated targets and superseded sentences,
 and sends likely commitments to review. It can only add to the review list, never clear a sentence. The scores are saved with the plan. The
 cut-off is 0.35, below one half on purpose: a needless review costs a glance. If the server is unreachable, the command fails instead of
 skipping the check. It sends those sentences to the server in `HPU_DECISION_BASE_URL`; see [docs/live-tests.md](docs/live-tests.md).

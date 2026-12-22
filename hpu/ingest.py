@@ -125,9 +125,34 @@ def loose_figures(text: str) -> list[str]:
     return [m[0] for m in FIGURE.finditer(_NOT_FIGURE.sub(" ", text))]
 
 
+# Decisions, changes of state, rules and hires that carry no figure. Wide on purpose: a needless review costs a glance.
+_ADV = r"(?:(?:now|also|all|being|to be|already|currently|temporarily|permanently|no longer|not) )*"
+_STOP = r"clos|exit|leav|shut|stopp|end|cancel|cancell|paus|freez|sunsett|discontinu|retir|dropp|outsourc|withdraw|wind|suspend|delay|postpon|sell"
+_START = r"mov|switch|migrat|hir|open|launch|acquir|merg|replac|consolidat|roll|adopt|standardi[sz]|restructur|relocat|appoint|promot|expand"
+RESOLVE = re.compile("|".join((
+    r"\b(?:decided|agreed|resolved|voted|opted|elected) (?:to|on|against|not to|that)\b",
+    r"\b(?:has|have) (?:approved|rejected|authori[sz]ed|signed off|appointed|chosen|banned)\b",
+    rf"\b(?:is|are|was|were|stays?|remains?|goes|has been|have been) {_ADV}(?:frozen|paused|on hold|off[- ]limits|closed|closing|shut|shutting|suspended|"
+    r"cancell?ed|discontinued|stopped|banned|sunset|retired|phased out|outsourced|forbidden|prohibited|mandatory|required|postponed|delayed|allowed|approved)\b",
+    rf"\b(?:we|[A-Z]\w+)(?: (?:are|is)|'re) {_ADV}(?:{_STOP}|{_START})(?:t)?ing\b",
+    r"\b[Ww]e(?: will|'ll| shall| are going to)\b", r"\b(?:is|are) to (?:be|become|report)\b",
+    r"\b(?:needs?|requires?)\b[^.;]*\b(?:approval|sign-?off|review|permission|consent|authori[sz]ation)\b",
+    r"\b(?:must(?! (?:say|admit|confess))|may not|not allowed|only after|not (?:start|begin|launch|ship|hire|open)\w* (?:until|before)|waits? (?:for|until))\b",
+    r"\b(?:one|another|an? (?:additional|extra|new)) (?:(?:more|additional|extra|further|new) )?(?:\w+ ){0,2}"
+    r"(?:sellers?|engineers?|hires?|managers?|designers?|analysts?|developers?|recruiters?|people|person|office|site|team|warehouse|store|contractors?)\b",
+    r"\b(?:takes? over|steps? down|will lead|now (?:leads|owns|runs)|reports? to|effective immediately|from now on|until further notice)\b")))
+
+
+def commitment(text: str) -> bool:
+    """Does it read like a decision, rule or change, though it names no figure? What is over or hearsay does not count."""
+    return bool(RESOLVE.search(text)) and not (OBSOLETE.search(text) or HEARSAY.search(text))
+
+
 def why_review(text: str) -> str:
     if binding(text):
         return "binding language that was not compiled"
+    if commitment(text) and not loose_figures(text):
+        return "reads like a decision, rule or change that was not compiled"
     return f"holds figures that are not in the plan: {', '.join(loose_figures(text))}" if loose_figures(text) else "not accounted for"
 
 
@@ -168,13 +193,20 @@ class CompressionReport:
     def retained(self) -> bool:
         return not self.review and not self.missing
 
+    @property
+    def unchecked(self) -> list[int]:
+        """Discards that rest on word patterns or the extracting model alone: nothing in the graph, no person and no decision model backs them."""
+        asked = (self.second_opinion or {}).get("scores", {})
+        return [d.sentence for d in self.discards if str(d.sentence) not in asked
+                and not d.reason.startswith(("restates", "superseded", "dismissed by a person"))]
+
     def by_category(self) -> dict[str, int]:
         return {c: sum(d.category == c for d in self.discards) for c in CATEGORIES}
 
     def to_dict(self) -> dict[str, Any]:
         return {**asdict(self), "source_bits": self.source_bytes * 8, "graph_bits": self.graph_bytes * 8,
                 "ratio": round(self.ratio, 3), "packed_ratio": round(self.source_bytes / self.packed_bytes, 3), "gzip_ratio": round(self.source_gzip_bytes / self.graph_gzip_bytes, 3),
-                "retained": self.retained, "by_category": self.by_category()}
+                "retained": self.retained, "unchecked": self.unchecked, "by_category": self.by_category()}
 
     def to_text(self, examples: int = 3) -> str:
         lines = [f"Compiled {self.words:,} words into {self.nodes} nodes and {self.edges} edges ({self.backend})",
@@ -198,6 +230,9 @@ class CompressionReport:
             lines.append("\nInferred structure: " + "; ".join(self.inferred))
         lines.append("\nRetention check: " + ("every binding sentence and every figure is in the graph, superseded or dismissed by a person"
                                               if self.retained else "FAILED"))
+        if self.unchecked:
+            lines.append(f"  not double-checked: {len(self.unchecked)} discards. A commitment in unusual words, with no figure, could be among them: "
+                         "read them with --all, or use --decide")
         lines += [f"  needs review [{d.sentence}] {d.text}\n       {d.reason}" for d in self.review] + [f"  missing {m}" for m in self.missing]
         return "\n".join(lines)
 
@@ -209,7 +244,7 @@ class Ingested:
     sentences: list[Sentence]
 
     def hpu(self, **options) -> HPU:
-        """The plan, carrying its ingestion record: saving the plan to a database saves both."""
+        """The plan, carrying its ingestion record: saving the plan saves both."""
         hpu = HPU.from_document(self.document, **options)
         hpu.ingestion = {**self.report.to_dict(), "source": {str(s.n): s.text for s in self.sentences}}
         return hpu
@@ -459,7 +494,7 @@ class Extractor:
             elif HEARSAY.search(s.text) and (stray or re.search(r"\b(target|plan|deadline|limit)\b", s.text)):
                 self.drop(s, "negative_value", f"hearsay that contradicts a commitment ({stray})" if stray
                           else "hearsay about a commitment")
-            elif binding(s.text) or loose_figures(s.text):
+            elif binding(s.text) or loose_figures(s.text) or commitment(s.text):
                 continue  # goes to review
             elif OPINION.search(s.text) or any(re.search(rf"\b{re.escape(n)}\b", s.text) for n in self.projects) or about:
                 self.drop(s, "low_value", "opinion or colour; commits nobody to anything")
@@ -593,6 +628,8 @@ def ingest(source: str | Path, client: Any = None, rounds: int = 3, dismiss: Any
 def _excused(d: Discard, graph: set[Any], year: int) -> bool:
     """May a model drop this sentence? Not if it is binding or holds a figure, unless the sentence itself
     says it is obsolete or hearsay, or it repeats figures the graph already has."""
+    if commitment(d.text) and not loose_figures(d.text):
+        return False
     if not (binding(d.text) or loose_figures(d.text)):
         return True
     if d.category == "negative_value":
@@ -644,4 +681,5 @@ def _with_model(text: str, client: Any, rounds: int, dismiss: frozenset[int] = f
 
 
 def dump(result: Ingested, path: str | Path) -> None:
-    Path(path).write_text(json.dumps(result.document, indent=1, ensure_ascii=False) + "\n")
+    """Write the plan as JSON, with its ingestion record."""
+    result.hpu().save(Path(path).with_suffix(".json"))

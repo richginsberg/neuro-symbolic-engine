@@ -76,15 +76,25 @@ class HPU:
                       quarantine: bool = False, **options) -> "HPU":
         store = Store()
         store.load_document(doc, quarantine)
-        return cls(store, mode, **options)
+        hpu = cls(store, mode, **options)
+        if (record := doc.get("ingestion")) is not None:
+            if not isinstance(record, dict) or not all(isinstance(record.get(k), t) for k, t in
+                                                       (("review", list), ("discards", list), ("provenance", dict), ("source", dict))):
+                raise StoreError("the plan document's 'ingestion' record is damaged; remove it to load the plan without it")
+            hpu.ingestion = record
+        return hpu
 
-    def save(self, path: str | Path | None = None) -> list[str]:
-        """Save to a JSON file, or to SQLite writing only changed chunks. Returns chunks written."""
+    def save(self, path: str | Path | None = None, source: bool = True) -> list[str]:
+        """Save to a JSON file, or to SQLite writing only changed chunks. Returns chunks written.
+        `source=False` leaves the memo's sentences and discard log out of a JSON file."""
         path = Path(path) if path else self.db
         if path is None:
             raise StoreError("no database attached; give a path")
         if path.suffix == ".json":
-            path.write_text(json.dumps(self.store.to_document(), indent=1, ensure_ascii=False) + "\n")
+            doc = self.store.to_document()
+            if self.ingestion and source:
+                doc["ingestion"] = self.ingestion
+            path.write_text(json.dumps(doc, indent=1, ensure_ascii=False) + "\n")
             return sorted(self.store.hashes)
         if path != self.db:  # a new database needs every chunk
             if path.exists():
@@ -101,6 +111,12 @@ class HPU:
 
     def _seal_all(self) -> None:
         self.store.seal(self.store.members)
+
+    @property
+    def unresolved(self) -> list[int]:
+        """Memo sentences that were still under review, or lost figures, when the plan was saved with --accept-loss."""
+        rec = self.ingestion or {}
+        return sorted({d["sentence"] for d in rec.get("review", [])} | {int(m.split("from sentence ")[1].split(":")[0]) for m in rec.get("missing", [])})
 
     # ---- execution ------------------------------------------------------------------------------
     def apply(self, change: Change, kind: str = "edit") -> ImpactReport:

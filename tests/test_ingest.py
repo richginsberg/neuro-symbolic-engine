@@ -157,17 +157,17 @@ class Decider:
         return 0.9 if "Berlin" in state or "contractors" in state else 0.1
 
 
-FIGURELESS = SHORT + "\nWe are closing the Berlin office.\nWe are no longer hiring contractors.\nTo repeat, active clinics go from 40 to 90 by December 15.\nLunch is at twelve.\n"
+FIGURELESS = SHORT + "\nOur Berlin lease will not be renewed.\nWe are no longer hiring contractors.\nTo repeat, active clinics go from 40 to 90 by December 15.\nLunch is at twelve.\n"
 
 
 def test_second_opinion_rescues_commitments_without_figures():
     alone = ingest(FIGURELESS).report
-    assert {"We are closing the Berlin office.", "We are no longer hiring contractors."} <= {d.text for d in alone.discards}
+    assert {"Our Berlin lease will not be renewed.", "We are no longer hiring contractors."} <= {d.text for d in alone.discards}
     decider = Decider()
     r = ingest(FIGURELESS, decider=decider).report
     review = {d.text: d.reason for d in r.review}
-    assert set(review) == {"We are closing the Berlin office.", "We are no longer hiring contractors.", "Lunch is at twelve."}
-    assert "90% likely a commitment (was zero_value: filler" in review["We are closing the Berlin office."]
+    assert set(review) == {"Our Berlin lease will not be renewed.", "We are no longer hiring contractors.", "Lunch is at twelve."}
+    assert "90% likely a commitment (was zero_value: filler" in review["Our Berlin lease will not be renewed."]
     assert "10% likely" in review["Lunch is at twelve."]  # a low score informs the person; it does not clear the sentence
     assert not any("To repeat" in s or "We commit" in s for s in decider.asked)  # compiled or checked against the graph
     assert len(r.discards) + len(r.review) + r.compiled == r.sentences and "moved 2 from the discards" in r.to_text()
@@ -182,7 +182,7 @@ def test_second_opinion_can_be_dismissed_and_is_saved(tmp_path):
 
 
 def test_second_opinion_applies_to_a_model_too():
-    text = TEXT.replace("Nice day.", "We are closing the Berlin office.")
+    text = TEXT.replace("Nice day.", "Our Berlin lease will not be renewed.")
     reply = {**GRAPH, "discards": [{"sentence": 3, "category": "zero_value", "reason": "?"}]}
     assert 3 in [d.sentence for d in ingest(text, Scripted(json.dumps(reply)), decider=Decider()).report.review]
     client = Scripted(json.dumps(reply))
@@ -250,3 +250,59 @@ def test_cli_ingest(tmp_path, capsys):
     (tmp_path / "bad.md").write_text(SHORT + "\nThe regional licence must be renewed by April 30, 2026.\n")
     assert main(["ingest", str(tmp_path / "bad.md"), "--save", "--db", str(tmp_path / "q.db")]) == 2
     assert "would be lost" in capsys.readouterr().err and not (tmp_path / "q.db").exists()
+
+
+@pytest.mark.parametrize("text", [
+    "Headcount is frozen for engineering.", "The board decided to exit the APAC market.", "Every enterprise contract needs legal sign-off.",
+    "We will hire one more seller.", "We are closing the Berlin office.", "The mobile app is paused."])
+def test_plainly_worded_decisions_need_no_figure(text):
+    r = ingest(SHORT + f"\n{text}\n").report
+    assert [(d.text, d.reason) for d in r.review] == [(text, "reads like a decision, rule or change that was not compiled")]
+    reply = {**GRAPH, "discards": [{"sentence": 3, "category": "zero_value", "reason": "?"}]}  # nor may a model drop it
+    assert 3 in [d.sentence for d in ingest(TEXT.replace("Nice day.", text), Scripted(json.dumps(reply))).report.review]
+
+
+@pytest.mark.parametrize("text", ["We considered buying a rival but walked away.", "One more thing before you go.", "I must say the party was fun.",
+                                  "Someone told me the app is paused."])
+def test_chatter_does_not_read_like_a_decision(text):
+    assert ingest(SHORT + f"\n{text}\n").report.retained
+
+
+def test_the_report_says_which_discards_nobody_checked(memo):
+    text = SHORT + "\nOur Berlin lease will not be renewed.\n"
+    alone, checked = ingest(text).report, ingest(text, decider=Decider()).report
+    n = next(d.sentence for d in alone.discards if "Berlin" in d.text)
+    assert n in alone.unchecked and "not double-checked" in alone.to_text() and alone.to_dict()["unchecked"] == alone.unchecked
+    assert not checked.unchecked and "not double-checked" not in checked.to_text()
+    dismissed = {d.sentence for d in memo.report.discards if d.reason.startswith("dismissed")}
+    assert dismissed and not dismissed & set(memo.report.unchecked)
+
+
+def test_the_record_travels_with_the_json(memo, tmp_path, capsys):
+    db, out = ["--db", str(tmp_path / "p.db")], tmp_path / "plan.json"
+    memo.hpu().save(tmp_path / "p.db")
+    assert main(["export", str(out), *db]) == 0
+    again = HPU.load(out)
+    assert again.ingestion == json.loads(json.dumps(memo.hpu().ingestion))
+    assert again.store.to_document() == HPU.load(tmp_path / "p.db").store.to_document()
+    assert main(["init", "--seed", str(out), "--db", str(tmp_path / "q.db")]) == 0
+    capsys.readouterr()
+    assert main(["source", "O2", "--db", str(tmp_path / "q.db")]) == 0 and "$4.0M" in capsys.readouterr().out
+    assert main(["export", str(out), "--plan-only", *db]) == 0 and "ingestion" not in json.loads(out.read_text())
+    assert main(["ingest", str(MEMO), "--out", str(out)]) == 0 and json.loads(out.read_text())["ingestion"]["review"]
+    from hpu.store import StoreError
+    with pytest.raises(StoreError, match="damaged"):
+        HPU.from_document({**memo.document, "ingestion": {"review": 1}})
+
+
+def test_accepted_loss_keeps_warning(tmp_path, capsys):
+    db = ["--db", str(tmp_path / "p.db")]
+    assert main(["ingest", str(MEMO), "--accept-loss", "--save", *db]) == 0
+    assert "sentences 29, 87 were never resolved" in capsys.readouterr().err
+    for cmd in ("status", "summary"):
+        main([cmd, "--json", *db])
+        got = capsys.readouterr()
+        assert "--accept-loss" in got.err and json.loads(got.out)
+    main(["ingest", str(MEMO), "--dismiss", "29,87", "--save", "--db", str(tmp_path / "q.db")])
+    main(["status", "--db", str(tmp_path / "q.db")])
+    assert "WARNING" not in capsys.readouterr().err

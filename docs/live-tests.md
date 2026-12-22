@@ -79,6 +79,10 @@ plan is consistent, not that its claims are true. `--decide` adds a second opini
 
 ### Results on 2026-12-22
 
+**Read these as smoke checks, not a benchmark.** They show that the pieces work together on one memo and a few dozen sentences, most written by the
+same author as the prompts and cut-offs. They do not estimate accuracy on your documents. The heuristics' `certainty` values are hand-set and
+uncalibrated, and the 10^n labels on reasoning orders are nominal, not measured.
+
 Qwen4-35B-A3B FP8 and pplx-decider v1.3 (NVFP4), both on RunPod. All eleven tests have passed with the current code, though the
 repair tests may not pass every time. These are single small
 examples, not an accuracy measurement.
@@ -90,6 +94,8 @@ examples, not an accuracy measurement.
 - **Decision Engine on ingestion:** on 16 sentences written after the question and cut-off were fixed, it scored the 8 commitments 0.73 or more
   and the 8 harmless ones 0.02 or less. On the sample memo it was asked about 60 sentences and added one needless review (39). An earlier
   wording of the question missed several commitments without figures, so treat the wording as part of the model.
+- **Decision Engine against the word rule:** on 14 more figureless commitments and 13 harmless sentences, new to both, the Decision Engine caught 13
+  and flagged no harmless one. The word rule caught 1, the one the Decision Engine missed, and flagged 2 harmless ones.
 - **Decision Engine on plans:** asked whether a whole plan was sound, it scored the three search plans 0.34, 0.32 and 0.49, which is no use for
   ranking. Asked about single claims it does better: on 8 claims written after the question and cut-off were fixed, the modest ones scored 0.25 or
   less and the absurd ones 1.00. In between it is less sure: "4 sellers instead of 2 finish in half the time" scored 0.45 to 0.51.
