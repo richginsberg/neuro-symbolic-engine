@@ -47,6 +47,7 @@ class HPU:
         self.db: Path | None = None
         self.proposals: list[Proposal] = []
         self._proposals_head = -1
+        self.ingestion: dict[str, Any] | None = None  # what ingest kept, dropped and why, if the plan came from prose
         self.engine.run(full=True)
         self._seal_all()
 
@@ -67,6 +68,7 @@ class HPU:
         saved = kv.get("proposals") or {"head": -1, "items": []}
         hpu.proposals = [Proposal(**p) for p in saved["items"]]
         hpu._proposals_head = saved["head"]
+        hpu.ingestion = kv.get("ingestion")
         return hpu
 
     @classmethod
@@ -91,6 +93,8 @@ class HPU:
             self.store._saved_head = 0
         extra = {"proposals": {"head": self._proposals_head, "items": [asdict(p) for p in self.proposals]},
                  "heuristics": {"heuristics": self.custom, "utility": self.custom_utility}}
+        if self.ingestion:
+            extra["ingestion"] = self.ingestion
         written = self.store.save_db(path, extra)
         self.db = path
         return written

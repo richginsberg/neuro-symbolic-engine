@@ -126,6 +126,9 @@ def test_impossible_request_is_not_dressed_up_as_solved(hpu):
     assert "None of these is acceptable" in r.to_text()
 
 
+BACKING = {"op": "add_edge", "id": "A7", "type": "consumes", "dst": "R1", "values": {"amount": 10_000}}
+
+
 class Model:
     def __init__(self, reply):
         self.reply, self.calls = reply, 0
@@ -138,13 +141,35 @@ class Model:
 def test_models_are_called_only_when_allowed_and_checked(hpu):
     hpu.edit_objective("O3", target_value="2x", deadline="2027-06-30")
     bad = Model(json.dumps([{"title": "drop work", "change": {"summary": "x", "ops": [{"op": "retire", "id": "A9"}]}}]))
-    ops = [{"op": "set_edge", "id": "A7", "type": "supports", "dst": "O3", "values": {"contribution": 7_000_000}}]
+    ops = [{"op": "set_edge", "id": "A7", "type": "supports", "dst": "O3", "values": {"contribution": 7_000_000}}, BACKING]
     good = Model(json.dumps([{"title": "bigger hires", "change": {"summary": "x", "ops": ops}}]))
     clients = {Order.L4_MODEL: bad, Order.L5_LLM: good}
     assert not hpu.repair(clients).resolved and bad.calls == good.calls == 0  # the default ceiling is L3
     r = hpu.repair(clients, max_order="L5")
     assert r.resolved and r.telemetry["order_used"] == "L5_LLM" and bad.calls and good.calls == 1
     assert orders(r.telemetry) == ["L1_RULES", "L2_GRADED", "L3_SEARCH", "L4_MODEL", "L5_LLM"]
+
+
+def test_model_is_told_when_its_plan_falls_short(squeezed):
+    """Seen from Qwen4-35B: steps that only work together, offered as separate plans."""
+    early = {"op": "set", "id": "A11", "values": {"due_date": "2027-08-31"}}
+    more = {"op": "set_edge", "id": "A7", "type": "supports", "dst": "O3", "values": {"contribution": 1_400_000}}
+    invented = [{"op": "add_node", "id": "R6", "type": "Resource", "values": {"name": "More money", "type": "budget", "capacity": 50_000}},
+                {**BACKING, "dst": "R6"}]
+    replies = [json.dumps([{"title": "t", "change": {"summary": "x", "ops": ops}}])
+               for ops in ([early], [early, more], [early, more, *invented], [early, more, BACKING])]
+    prompts = []
+
+    class Learns:
+        def complete(self, system, user):
+            prompts.append(user)
+            return replies[len(prompts) - 1]
+    r = squeezed.repair({Order.L4_MODEL: Learns()}, order="L4")
+    assert "leaves O3:uncovered" in prompts[1] and "of the 3,400,000" in prompts[1]
+    assert "gets no more people or budget" in prompts[2]  # a gap cannot be closed by declaring it closed
+    assert "a resource the company does not have" in prompts[3]
+    assert r.resolved and len(prompts) == 4 and r.plans[0].breakdown["assumptions"] == 6
+    assert "A11 can finish by 2027-08-31" in str(r.plans[0].assumes) and "A7 really adds 1,400,000" in str(r.plans[0].assumes)
 
 
 def test_missing_model_is_reported(hpu, monkeypatch):

@@ -49,7 +49,10 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--save", action="store_true", help="create the plan database from it")
     c.add_argument("--accept-loss", action="store_true", help="save even if the retention check fails")
     c.add_argument("--llm", action="store_true", help="extract with the configured LLM instead of patterns")
+    c.add_argument("--dismiss", metavar="N,N", default="", help="sentences under review that you have judged not to matter; recorded")
     c.add_argument("--all", action="store_true", help="list every discarded sentence")
+    c = add("source", "the memo behind a saved plan: what was discarded, or the sentences behind one element")
+    c.add_argument("id", nargs="?")
     add("summary", "what is in the plan")
     add("status", "everything currently flagged")
     c = add("change", "edit one element, or describe the edit in words")
@@ -173,10 +176,11 @@ def run(args: argparse.Namespace) -> int:
             f"\nquarantined: {q['reason']}" for q in hpu.store.quarantine))
         return 0
     if args.cmd == "ingest":
-        result = ingest(Path(args.file), LLMClient() if args.llm else None)
+        result = ingest(Path(args.file), LLMClient.from_env() if args.llm else None,
+                        dismiss=[int(n) for n in args.dismiss.split(",") if n.strip()])
         if args.save:
             if not (result.report.retained or args.accept_loss):
-                raise StoreError("not saved: binding content would be lost\n" + result.report.to_text(0))
+                raise StoreError("not saved: content would be lost. Put it in the memo in other words, use --llm, or --dismiss N,N\n" + result.report.to_text(0))
             result.hpu().save(args.db)
         if args.out:
             dump(result, args.out)
@@ -209,6 +213,17 @@ def run(args: argparse.Namespace) -> int:
         report = hpu.repair(order=args.order, top=args.top, depth=args.depth, beam=args.beam, max_states=args.max_states)
         hpu.save()
         out(report.to_dict(), report.to_text() + ("\n\nNone applied; use: hpu propose --apply-proposal K" if report.plans else ""))
+    elif args.cmd == "source":
+        rec = hpu.ingestion
+        if not rec:
+            raise StoreError("this plan was not saved from a memo by 'hpu ingest --save'")
+        if args.id:
+            hpu.store.node(args.id)
+            found = [[n, rec["source"][str(n)]] for n in rec["provenance"].get(args.id, [])]
+            out(found, "\n".join(f"[{n}] {t}" for n, t in found) or f"{args.id} did not come from the memo")
+        else:
+            rows = rec["review"] + rec["discards"]
+            out(rec, "\n".join(f"[{d['sentence']}] {d['category']}: {d['reason']}\n     {d['text']}" for d in rows) or "nothing was discarded")
     elif args.cmd == "ask":
         r = hpu.ask(args.about, args.id)
         out(r, json.dumps(r["answer"], indent=2, ensure_ascii=False) + "\n" + telemetry_text(r["telemetry"]))
@@ -220,7 +235,7 @@ def run(args: argparse.Namespace) -> int:
         hpu.save()
         out(report.to_dict(), report.to_text())
     elif args.cmd == "propose" and args.apply_proposal is None:
-        items = hpu.propose(LLMProposer(LLMClient()) if args.llm else None)
+        items = hpu.propose(LLMProposer(LLMClient.from_env()) if args.llm else None)
         hpu.save()
         out([p.__dict__ for p in items], _show_proposals(items))
     else:
@@ -238,7 +253,7 @@ def _edit(hpu: HPU, a: argparse.Namespace):
         if a.nl:
             if a.set:
                 raise CompileError("use either --nl or --set, not both")
-            return hpu.tell(a.nl, LLMCompiler(LLMClient()) if a.llm else None)
+            return hpu.tell(a.nl, LLMCompiler(LLMClient.from_env()) if a.llm else None)
         fields = _pairs(a.set)
         return hpu.edit_objective(a.objective, **fields) if a.objective else hpu.edit(a.element, **fields)
     if a.cmd == "add-objective":

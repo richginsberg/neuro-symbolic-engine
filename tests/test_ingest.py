@@ -28,7 +28,7 @@ Lovely weather this week.
 
 @pytest.fixture(scope="module")
 def memo():
-    return ingest(MEMO)
+    return ingest(MEMO, dismiss=[29, 87])
 
 
 def fields(result, node):
@@ -108,6 +108,44 @@ def test_revision_replaces_and_disagreement_is_left_for_review():
     assert fields(r, "O1")["target_value"] == 90 and "120" in r.report.review[0].text
 
 
+@pytest.mark.parametrize("text", [
+    "Marketing is capped at $1.2M.", "We will hire four more enterprise sellers by April.", "Headcount stays at twelve.",
+    "The new office opens on 2026-07-01.", "Discounts top out at 15%.", "Churn has to halve; call it half by December.",
+    "Someone said the travel cap is now $90K."])
+def test_no_figure_is_dropped_silently(text):
+    r = ingest(SHORT + f"\n{text}\n").report
+    assert not r.retained and [d.text for d in r.review] == [text]
+
+
+@pytest.mark.parametrize("text", ["We came a long way in the last twelve months.", "Two years ago this was a dream.", "Everyone loves SOC 2 audits."])
+def test_time_past_and_names_are_not_figures(text):
+    assert ingest(SHORT + f"\n{text}\n").report.retained
+
+
+def test_dismissing_is_explicit_and_recorded():
+    text = SHORT + "\nLunch is at twelve.\n"
+    n = ingest(text).report.review[0].sentence
+    r = ingest(text, dismiss=[n]).report
+    assert r.retained and next(d for d in r.discards if d.sentence == n).reason.startswith("dismissed by a person")
+    with pytest.raises(IngestError, match="cannot dismiss"):
+        ingest(text, dismiss=[1])
+
+
+def test_the_record_is_saved_with_the_plan(memo, tmp_path, capsys):
+    hpu = memo.hpu()
+    hpu.save(tmp_path / "p.db")
+    hpu.edit_objective("O2", target_value="4.4M")
+    hpu.save()
+    again = HPU.load(tmp_path / "p.db")
+    assert again.ingestion == json.loads(json.dumps(hpu.ingestion))
+    assert len(again.ingestion["discards"]) == len(memo.report.discards) and len(again.ingestion["source"]) == memo.report.sentences
+    db = ["--db", str(tmp_path / "p.db")]
+    assert main(["source", "O2", *db]) == 0 and "$4.0M" in capsys.readouterr().out
+    assert main(["source", *db]) == 0 and "dismissed by a person" in capsys.readouterr().out
+    HPU.from_document(memo.document).save(tmp_path / "q.db")
+    assert main(["source", "--db", str(tmp_path / "q.db")]) == 2
+
+
 def test_repeatable():
     assert ingest(MEMO).report.to_dict() == ingest(MEMO).report.to_dict()
 
@@ -141,9 +179,17 @@ def test_model_backend_is_validated_and_cannot_wave_away_commitments():
         ingest(TEXT, Scripted("no"), rounds=1)
 
 
+def test_model_cannot_wave_away_figures():
+    text = "Date: March 1, 2026\n\nWe commit to 90 clinics by 2026-12-15. Travel is capped at $5K. To repeat: 90 clinics. The old target of 70 is dead.\n"
+    drops = [{"sentence": 2, "category": "negative_value", "reason": "?"}, {"sentence": 3, "category": "zero_value", "reason": "repeat"},
+             {"sentence": 4, "category": "negative_value", "reason": "old"}]
+    r = ingest(text, Scripted(json.dumps({**GRAPH, "discards": drops}))).report
+    assert [d.sentence for d in r.review] == [2] and [d.sentence for d in r.discards] == [3, 4]
+
+
 def test_cli_ingest(tmp_path, capsys):
     db = str(tmp_path / "p.db")
-    assert main(["ingest", str(MEMO), "--save", "--db", db, "--out", str(tmp_path / "p.json")]) == 0
+    assert main(["ingest", str(MEMO), "--dismiss", "29,87", "--save", "--db", db, "--out", str(tmp_path / "p.json")]) == 0
     assert "Retention check: every" in capsys.readouterr().out
     assert HPU.load(db).store.to_document() == HPU.load(tmp_path / "p.json").store.to_document()
     (tmp_path / "bad.md").write_text(SHORT + "\nThe regional licence must be renewed by April 30, 2026.\n")

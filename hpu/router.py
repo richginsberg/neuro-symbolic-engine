@@ -142,6 +142,56 @@ class RepairReport:
         return "\n".join(lines)
 
 
+def claims(hpu: "HPU", ops: list) -> tuple[list[str], list[str]]:
+    """What a model's plan asserts that the graph cannot support: (refused, assumed).
+
+    More contribution with no extra people or money behind it is refused: any gap could be closed that way.
+    With resources behind it, or for an earlier finish, the claim is shown with the plan and costs utility."""
+    refused, assumed, backed = [], [], set()
+    for op in ops:
+        if op.type == "consumes" and (op.values or {}).get("amount", 0) > _now(hpu, op, "amount"):
+            backed.add(op.id)
+    for op in ops:
+        values = op.values or {}
+        if op.op == "add_node" and op.type == "Resource":
+            refused.append(f"{op.id} is a resource the company does not have")
+        if op.type == "supports" and (values.get("contribution") or 0) > (old := _now(hpu, op, "contribution")):
+            if op.id in backed:
+                assumed.append(f"{op.id} really adds {values['contribution']:,} toward {op.dst} (the model's figure, was {old:,})")
+            else:
+                refused.append(f"{op.id} is said to add {values['contribution']:,} toward {op.dst} instead of {old:,}, but gets no more people or budget")
+        if op.op == "set" and "due_date" in values and op.id in hpu.store.g and op.id not in backed:
+            due = hpu.store.node(op.id)["fields"].get("due_date")
+            if due and str(values["due_date"]) < due:
+                assumed.append(f"{op.id} can finish by {values['due_date']} instead of {due} with no extra resources")
+    return refused, assumed
+
+
+def _now(hpu: "HPU", op: Any, name: str) -> Any:
+    """The attribute's present value on the edge this op writes, or 0."""
+    g = hpu.store.g
+    data = g.get_edge_data(op.id, op.dst) if op.id in g and op.dst in g else None
+    return max((e.get(name) or 0 for e in _attrs(data)), default=0)
+
+
+def _attrs(data: Any) -> list[dict]:
+    """Edge attribute dicts, however deeply the graph library nests them."""
+    if not isinstance(data, dict):
+        return []
+    return [data] + [d for v in data.values() if isinstance(v, dict) for d in _attrs(v)]
+
+
+def gap(hpu: "HPU", change: Any, left: list[str]) -> str:
+    """The remaining findings' own words, so the model knows how far short it is."""
+    said: list[str] = []
+
+    def probe(*_: Any) -> None:
+        said.extend(f["message"] for x in left for f in hpu.store.derived.get(x.rpartition(":")[0], [])
+                    if f["level"] == x.rpartition(":")[2])
+    hpu.preview(change, probe)
+    return f" ({'; '.join(said[:3])})" if said else ""
+
+
 class Router:
     """`clients` maps L4_MODEL and L5_LLM to objects with complete(system, user). Without them the
     environment is consulted, and only when the ceiling allows a model at all."""
@@ -156,7 +206,7 @@ class Router:
         prefix = "HPU_SMALL_LLM" if order is Order.L4_MODEL else "HPU_LLM"
         if not os.environ.get(f"{prefix}_MODEL"):
             return None
-        return LLMClient(os.environ.get(f"{prefix}_BASE_URL"), os.environ[f"{prefix}_MODEL"], os.environ.get(f"{prefix}_API_KEY"))
+        return LLMClient.from_env(prefix)
 
     # ---- queries -------------------------------------------------------------------------------------
     def ask(self, about: str = "state", node: str | None = None, max_order: "Order | str | None" = None) -> dict[str, Any]:
@@ -275,16 +325,25 @@ class Router:
                 client = self.client(which)
                 if client is None:
                     return f"no model is configured for {which.name}"
+                def score(title: str, change) -> Any:
+                    return search.evaluate([{"title": title, "ops": change.ops, "assumes": "; ".join(claims(hpu, change.ops)[1]) or None, "claims": len(claims(hpu, change.ops)[1]),
+                                             "heuristic": which.name, "salience": 0}], expand=False)
+
+                def short(change) -> str:
+                    if refused := claims(hpu, change.ops)[0]:
+                        return f"{'; '.join(refused)}: put resources the plan already has behind it with a consumes edge, or find another way"
+                    s = score("", change)
+                    if left := sorted(search.focus - set(s.verdict.resolves)):
+                        return f"valid, but on its own it leaves {', '.join(left)}{gap(hpu, change, left)}; add the ops that clear it to this same change"
+                    return "" if s.utility > root.utility else "it gives up more than the problem costs"
+
                 try:
-                    found = LLMProposer(client).propose(hpu.context())
+                    found = LLMProposer(client, rounds=5, require=short).propose(hpu.context())
                 except LLMError as err:
                     return str(err)
-                good = []
-                for p in found:
-                    s = search.evaluate([{"title": p.title, "ops": hpu.typed(p.change).ops, "assumes": None,
-                                          "heuristic": which.name, "salience": 0}], expand=False)
-                    if s.signature and search.solves(s) and s.utility > root.utility:
-                        good.append(s)
+                changes = [(p.title, hpu.typed(p.change)) for p in found]
+                states = [score(title, c) for title, c in changes if not claims(hpu, c.ops)[0]]
+                good = [s for s in states if s.signature and search.solves(s) and s.utility > root.utility]
                 good.sort(key=lambda s: -s.utility)
                 if good:
                     plans[:] = [search._describe(s) for s in good[:top]]

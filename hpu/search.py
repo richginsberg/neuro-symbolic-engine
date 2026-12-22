@@ -188,7 +188,7 @@ class Search:
         hpu = self.hpu
 
         def probe(delta: dict, verdict: Verdict) -> None:
-            state.breakdown, state.concedes = self.utility.breakdown(delta, len(moves), sum(bool(m["assumes"]) for m in moves))
+            state.breakdown, state.concedes = self.utility.breakdown(delta, len(moves), sum(m.get("claims", bool(m["assumes"])) for m in moves))
             state.utility = round(100 - math.fsum(state.breakdown.values()), 4)
             state.signature = canonical(delta["after"])
             if expand:

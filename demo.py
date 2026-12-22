@@ -46,7 +46,13 @@ def measure(doc: dict, suffix: str, repeats: int) -> list[tuple]:
 
 def main() -> None:
     banner("1. Compression: a 1,600-word memo becomes a typed plan, and a log of what was thrown away")
-    result = ingest(DATA / "strategy_memo.md")
+    first = ingest(DATA / "strategy_memo.md")
+    print("Figures the extractor could not place, for a person to judge:")
+    for d in first.report.review:
+        print(f"  [{d.sentence}] {d.text}")
+    assert [d.sentence for d in first.report.review] == [29, 87]
+    print("Neither is a commitment, so both are dismissed, and the log says so.\n")
+    result = ingest(DATA / "strategy_memo.md", dismiss=[29, 87])
     print(result.report.to_text(examples=2))
     assert result.report.retained and result.report.ratio > 1
     hpu = result.hpu()

@@ -87,8 +87,9 @@ telemetry prints measured counts (nodes, fact reads, states) beside them.
 ## Ingestion
 Sentences are matched against patterns for objectives, resources, projects, limits, ordering and assumptions. Every
 other sentence goes to the discard log as `negative_value` (obsolete, or contradicts a commitment), `zero_value` (filler,
-or a restatement) or `low_value` (colour). A separate detector looks for binding language. A binding sentence that was
-neither compiled nor superseded, or whose figures are missing from the graph, fails the retention check.
+or a restatement) or `low_value` (colour). A separate detector looks for binding language and for any
+figure or date. A sentence it flags that was neither compiled nor explained, or a compiled sentence whose figures are missing from the
+graph, fails the retention check until a person dismisses it by number. The record is saved in the database with the plan.
 
 ## Kept from the first version
 Chunks, tombstones, the delta log, the reverse dependency index built from recorded reads, and the rule that proposals

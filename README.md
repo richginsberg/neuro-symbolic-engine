@@ -28,7 +28,8 @@ python3 -m venv .venv && .venv/bin/pip install -e '.[test]'
 ```
 
 ```bash
-.venv/bin/hpu ingest data/strategy_memo.md --save          # compile prose into the plan database
+.venv/bin/hpu ingest data/strategy_memo.md --dismiss 29,87 --save   # compile prose into the plan database
+.venv/bin/hpu source O2                                    # the sentences behind an element; without an id, what was discarded
 .venv/bin/hpu change --objective O2 --set target_value=4.4M --set deadline=2027-08-31
 .venv/bin/hpu ask risk                                     # graded: which objectives, how strongly, why
 .venv/bin/hpu repair                                       # lowest sufficient order; ranked plans
@@ -43,7 +44,7 @@ python3 -m venv .venv && .venv/bin/pip install -e '.[test]'
 
 ```python
 from hpu import HPU, ingest
-hpu = ingest("data/strategy_memo.md").hpu()
+hpu = ingest("data/strategy_memo.md", dismiss=[29, 87]).hpu()
 report = hpu.edit_objective("O2", target_value="4.4M", deadline="2027-08-31")
 print(report.to_text(), hpu.repair().to_text())
 hpu.apply_proposal(1)
@@ -63,15 +64,22 @@ contradicts a commitment), `zero_value` (filler or a restatement) or `low_value`
 36 nodes and 61 edges; 48 of 109 sentences compiled. The ratio is modest because the memo is dense with real
 commitments. The larger effect is on later work: an edit reads a few nodes, not the memo.
 
-A second detector, independent of the extraction patterns, looks for binding language. If a sentence sounds binding
-but was not compiled, or a figure in a compiled sentence is not in the graph, the retention check fails and
-`--save` refuses (`--accept-loss` overrides).
+**Nothing with a figure in it is dropped silently.** A sentence that was not compiled goes to review if it sounds binding, or if it holds
+any amount, date, month or count. The exceptions are sentences that call themselves obsolete, restate a target, or are hearsay about
+one; each is logged with that reason. While anything is under review, the retention check fails and `--save` refuses. You can reword the
+memo, use `--llm`, or judge a sentence yourself with `--dismiss N,N`, which is recorded. (`--accept-loss` skips the check.)
+
+The sample memo has two such sentences: an anecdote from October, and a guess about "five or six thousand" signups. The database keeps the
+discard log and the sentences behind every element; `hpu source` shows them.
+
+A commitment with no figure and no binding word, such as "We are closing the Berlin office", can still be logged as filler. Read
+`zero_value` in the log, or use a model.
 
 The default extractor is a pattern parser for this kind of English, not general language understanding. It expects:
 `committed to growing X from A to B by DATE`; `we have N <team>`; `the <x> budget is $N`; `<x> spend must not exceed $N`;
 `Project <Name>` with `from DATE to DATE`, people, spend, `add N to X`, `depends on`, `must not start until`; and
 `assumes that`. Plans and links to strategies are inferred, and the report lists them. `--llm` swaps in a model; its
-output goes through the same validation and retention check.
+output goes through the same validation and retention check, and it cannot discard a figure on its own say-so.
 
 ## 2. Heuristics are instructions
 
@@ -132,7 +140,13 @@ explore about a hundred states, far below 10^9. For edits, L0 to L2 share one en
 needed to settle the edit. For repairs the tiers run one after another.
 
 The default ceiling is L3. Models are called only with `--max-order L4` or `L5`, or an explicit `--llm`, and that sends plan
-content to the configured endpoint. Tests use scripted replies and a local stub; **no real model has been tried**.
+content to the configured endpoint. 
+
+A model's repair must clear every problem by itself. It may not raise a contribution without putting existing people or budget behind it, or
+invent a resource; an earlier finish or a backed increase is shown as an assumption and costs utility.
+
+The default tests use scripted replies. The [live tests](docs/live-tests.md) have been run against Qwen4-35B-A3B (FP8) and the Decision
+Engine (pplx-decider v1.3) on RunPod; results are in that guide. The Decision Engine is not wired into the router.
 
 ## Locality
 
