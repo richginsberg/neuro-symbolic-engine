@@ -306,3 +306,10 @@ def test_accepted_loss_keeps_warning(tmp_path, capsys):
     main(["ingest", str(MEMO), "--dismiss", "29,87", "--save", "--db", str(tmp_path / "q.db")])
     main(["status", "--db", str(tmp_path / "q.db")])
     assert "WARNING" not in capsys.readouterr().err
+
+
+def test_a_lost_figure_is_unresolved_after_saving(tmp_path):
+    result = ingest(SHORT.replace("Travel spend must stay within $70,000.", "Travel spend must stay within $70,000 and $9,000 per trip."))
+    n = next(s.n for s in result.sentences if "$9,000" in s.text)
+    result.hpu().save(tmp_path / "p.db")
+    assert not result.report.review and HPU.load(tmp_path / "p.db").unresolved == [n]

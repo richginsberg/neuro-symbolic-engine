@@ -116,7 +116,7 @@ class HPU:
     def unresolved(self) -> list[int]:
         """Memo sentences that were still under review, or lost figures, when the plan was saved with --accept-loss."""
         rec = self.ingestion or {}
-        return sorted({d["sentence"] for d in rec.get("review", [])} | {int(m.split("from sentence ")[1].split(":")[0]) for m in rec.get("missing", [])})
+        return sorted({d["sentence"] for d in rec.get("review", [])} | set(rec.get("missing_from", [])))
 
     # ---- execution ------------------------------------------------------------------------------
     def apply(self, change: Change, kind: str = "edit") -> ImpactReport:

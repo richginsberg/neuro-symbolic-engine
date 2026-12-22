@@ -15,7 +15,7 @@ import datetime as dt
 import gzip
 import json
 import re
-from dataclasses import MISSING, asdict, dataclass
+from dataclasses import MISSING, asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -183,6 +183,7 @@ class CompressionReport:
     missing: list[str]          # figures in compiled sentences that are not in the graph
     provenance: dict[str, list[int]]  # element id -> sentences it came from
     backend: str = "patterns"
+    missing_from: list[int] = field(default_factory=list)  # the sentences those missing figures are in
     second_opinion: dict[str, Any] | None = None  # the decision model's probability for each sentence it was asked about
 
     @property
@@ -580,18 +581,19 @@ def account(text: str, sentences: list[Sentence], year: int, doc: dict[str, Any]
         raise DismissError(f"cannot dismiss {wrong}: only sentences that need review can be dismissed")
     discards = discards + [Discard(d.sentence, "low_value", f"dismissed by a person ({d.reason})", d.text) for d in review if d.sentence in dismiss]
     review = [d for d in review if d.sentence not in dismiss]
-    missing = []
+    missing, missing_from = [], []
     for n in compiled:
         ids = {i for i, where in provenance.items() if n in where}
         near = [x for x in doc["nodes"] if x["id"] in ids] + [e for e in doc["edges"] if e[0] in ids or e[2] in ids]
         have = _leaves(near)
         for v in sorted(_figures(sentences[n - 1].text, year) - have, key=str):
             missing.append(f"{v} from sentence {n}: {sentences[n - 1].text}")
+            missing_from += [n] if n not in missing_from else []
     raw, packed = text.encode(), canonical(doc).encode()
     return Ingested(doc, CompressionReport(
         len(raw), len(packed), len(canonical(pack(doc)).encode()), len(gzip.compress(raw, mtime=0)), len(gzip.compress(packed, mtime=0)), len(text.split()),
         len(sentences), len(compiled), len(doc["nodes"]), len(doc["edges"]), inferred,
-        sorted(discards, key=lambda d: d.sentence), review, missing, provenance, backend, opinion), sentences)
+        sorted(discards, key=lambda d: d.sentence), review, missing, provenance, backend, missing_from, opinion), sentences)
 
 
 def _second_opinion(decider: Any, discards: list[Discard], review: list[Discard]) -> tuple[dict, list[Discard], list[Discard]]:
