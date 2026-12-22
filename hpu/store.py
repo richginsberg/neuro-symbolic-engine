@@ -12,9 +12,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
-import sqlite3
 from dataclasses import asdict, dataclass, field
-from pathlib import Path
 from typing import Any, Iterable
 
 import networkx as nx
@@ -22,14 +20,11 @@ import networkx as nx
 from . import expr
 from .ontology import (EDGE_TYPES, ID_PREFIX, NODE_TYPES, OntologyError, schema, validate_edge,
                        validate_node)
+from .storage import Batch, Snapshot, StoreError
 
 CORE, CROSS = "shared:core", "shared:cross"
 EdgeKey = tuple[str, str, str]  # (source, edge type, target)
 OP_KINDS = ("add_node", "set", "retire", "add_edge", "set_edge", "remove_edge", "set_meta")
-
-
-class StoreError(ValueError):
-    pass
 
 
 @dataclass
@@ -397,11 +392,11 @@ class Store:
 
     # ---- log --------------------------------------------------------------------------------
     def append_log(self, kind: str, summary: str, ops: list[Op], delta: dict, chunks: list[str],
-                   timestamp: str, reverts: str | None = None) -> dict[str, Any]:
+                   timestamp: str, reverts: str | None = None, actor: str | None = None) -> dict[str, Any]:
         entry = {"id": f"CH{len(self.log) + 1:04d}", "kind": kind, "summary": summary,
                  "ops": [asdict(o) for o in ops], "before": delta["before"],
                  "after": delta["after"], "chunks": chunks, "timestamp": timestamp,
-                 "reverts": reverts}
+                 "reverts": reverts, "actor": actor}
         self.log.append(entry)
         return entry
 
@@ -487,51 +482,23 @@ class Store:
                         key=lambda e: (natural(e[0]), e[2], natural(e[1])))]
         return {"meta": dict(self.meta), "nodes": nodes, "edges": edges}
 
-    def save_db(self, path: str | Path, extra: dict[str, Any] | None = None) -> list[str]:
-        """Write only unsaved chunks and new log entries, in one transaction."""
-        path = Path(path)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        con = sqlite3.connect(path)
-        try:
-            con.isolation_level = None
-            con.execute("BEGIN IMMEDIATE")
-            con.execute("CREATE TABLE IF NOT EXISTS chunks(id TEXT PRIMARY KEY, version INT, hash TEXT, payload TEXT)")
-            con.execute("CREATE TABLE IF NOT EXISTS log(seq INTEGER PRIMARY KEY, entry TEXT)")
-            con.execute("CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY, v TEXT)")
-            head = con.execute("SELECT COALESCE(MAX(seq), 0) FROM log").fetchone()[0]
-            if head != self._saved_head:
-                raise StoreError(f"{path} was changed by another process; reload and retry")
-            written = sorted(self.unsaved)
-            for c in written:
-                if c in self.hashes:
-                    con.execute("INSERT OR REPLACE INTO chunks VALUES(?,?,?,?)",
-                                (c, self.versions[c], self.hashes[c], canonical(self.chunk_payload(c))))
-                else:
-                    con.execute("DELETE FROM chunks WHERE id=?", (c,))
-            for seq, entry in enumerate(self.log[head:], head + 1):
-                con.execute("INSERT INTO log VALUES(?,?)", (seq, canonical(entry)))
-            for k, v in {"meta": self.meta, "versions": self.versions, **(extra or {})}.items():
-                con.execute("INSERT OR REPLACE INTO kv VALUES(?,?)", (k, canonical(v)))
-            con.execute("COMMIT")
-        finally:
-            con.close()  # an open transaction is rolled back
+    def batch(self, extra: dict[str, Any] | None = None, new: bool = False) -> Batch:
+        """What a storage must write: only unsaved chunks and new log entries, or everything for a new plan."""
+        head = 0 if new else self._saved_head
+        chunks = {c: (self.versions[c], self.hashes[c], canonical(self.chunk_payload(c))) if c in self.hashes else None
+                  for c in sorted(self.hashes if new else self.unsaved)}
+        return Batch(new, head, chunks, [(seq, canonical(e)) for seq, e in enumerate(self.log[head:], head + 1)],
+                     {k: canonical(v) for k, v in {"meta": self.meta, "versions": self.versions, **(extra or {})}.items()})
+
+    def saved(self) -> None:
         self.unsaved.clear()
         self._saved_head = len(self.log)
-        return written
 
-    def load_db(self, path: str | Path) -> dict[str, Any]:
-        """Load a database written by save_db; returns the kv table for the caller."""
-        con = sqlite3.connect(path)
-        try:
-            rows = con.execute("SELECT id, version, hash, payload FROM chunks ORDER BY id").fetchall()
-            log = con.execute("SELECT entry FROM log ORDER BY seq").fetchall()
-            kv = {k: json.loads(v) for k, v in con.execute("SELECT k, v FROM kv")}
-        except sqlite3.DatabaseError as err:
-            raise StoreError(f"{path} is not an HPU database: {err}") from None
-        finally:
-            con.close()
+    def restore(self, saved: Snapshot) -> dict[str, Any]:
+        """Fill an empty store from what a storage read; returns the kv values for the caller."""
+        kv = {k: json.loads(v) for k, v in saved.kv.items()}
         edges: dict[str, dict] = {}
-        for chunk, _, digest, payload in rows:
+        for chunk, _, digest, payload in saved.chunks:
             if hashlib.sha256(payload.encode()).hexdigest()[:16] != digest:
                 raise StoreError(f"chunk {chunk} is corrupt (hash mismatch)")
             data = json.loads(payload)
@@ -545,7 +512,7 @@ class Store:
             src, etype, dst = key.split("|")
             self.g.add_edge(src, dst, etype, **attrs)
         self.meta, self.versions = kv.get("meta", {}), kv.get("versions", {})
-        self.log = [json.loads(e) for (e,) in log]
+        self.log = [json.loads(e) for e in saved.log]
         self._saved_head = len(self.log)
         return kv
 

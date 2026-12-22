@@ -34,6 +34,7 @@ def _pairs(items: list[str] | None, what: str = "field=value") -> dict[str, str]
 def build_parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--db", default=os.environ.get("HPU_DB", ".hpu/plan.db"), help="plan database")
+    common.add_argument("--actor", default=os.environ.get("HPU_ACTOR"), help="who to name in the log (default: HPU_ACTOR, else nobody)")
     common.add_argument("--json", action="store_true", help="print JSON")
     common.add_argument("--max-order", metavar="ORDER", help="most expensive reasoning allowed, L0 to L5 "
                         "(default L3; only L4 and L5 call a model)")
@@ -55,6 +56,9 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--all", action="store_true", help="list every discarded sentence")
     c = add("source", "the memo behind a saved plan: what was discarded, or the sentences behind one element")
     c.add_argument("id", nargs="?")
+    c = add("dismiss", "settle memo sentences that were left open by 'ingest --accept-loss'")
+    c.add_argument("sentences", metavar="N,N")
+    c.add_argument("--note", default="", help="why; recorded")
     add("summary", "what is in the plan")
     add("status", "everything currently flagged")
     c = add("change", "edit one element, or describe the edit in words")
@@ -165,6 +169,16 @@ def _summary(s: dict) -> str:
     return "\n".join(lines)
 
 
+def _numbers(text: str) -> list[int]:
+    return [int(n) for n in text.split(",") if n.strip()]
+
+
+def _env_clients() -> dict[Order, LLMClient]:
+    """The models named in the environment. Only the command line reads it; a server passes its clients in."""
+    prefixes = {Order.L4_MODEL: "HPU_SMALL_LLM", Order.L5_LLM: "HPU_LLM"}
+    return {order: LLMClient.from_env(p) for order, p in prefixes.items() if os.environ.get(f"{p}_MODEL")}
+
+
 def _warn(hpu: HPU) -> None:
     """On stderr, so that --json output stays clean."""
     if n := hpu.unresolved:
@@ -189,12 +203,13 @@ def run(args: argparse.Namespace) -> int:
         return 0
     if args.cmd == "ingest":
         result = ingest(Path(args.file), LLMClient.from_env() if args.llm else None,
-                        dismiss=[int(n) for n in args.dismiss.split(",") if n.strip()],
                         decider=DecisionClient.from_env() if args.decide else None)
+        if args.dismiss:
+            result = result.dismiss(_numbers(args.dismiss), args.actor)
         if args.save:
             if not (result.report.retained or args.accept_loss):
                 raise StoreError("not saved: content would be lost. Put it in the memo in other words, use --llm, or --dismiss N,N\n" + result.report.to_text(0))
-            hpu = result.hpu()
+            hpu = result.hpu(actor=args.actor)
             hpu.save(args.db)
             _warn(hpu)
         if args.out:
@@ -206,19 +221,21 @@ def run(args: argparse.Namespace) -> int:
         return _show_heuristics(RULES, args, out)
     if not Path(args.db).exists():
         raise StoreError(f"no plan at {args.db}; run 'hpu init' first")
-    hpu = HPU.load(args.db)
+    hpu = HPU.load(args.db, actor=args.actor)
     if args.cmd in ("status", "summary", "export"):
         _warn(hpu)
     if args.max_order:
         hpu.max_order = Order.parse(args.max_order)
+    if max(hpu.max_order, Order.parse(getattr(args, "order", None) or hpu.max_order)) > Order.L3_SEARCH:
+        hpu.clients = _env_clients()
 
     if args.cmd == "summary":
         out(s := hpu.summary(), _summary(s))
     elif args.cmd == "history":
-        rows = [{k: e[k] for k in ("id", "timestamp", "kind", "summary", "chunks", "reverts")}
+        rows = [{k: e[k] for k in ("id", "timestamp", "kind", "summary", "chunks", "reverts")} | {"actor": e.get("actor")}
                 for e in hpu.history()]
         out(rows, "\n".join(f"{r['id']}  {r['timestamp']}  {r['kind']:8}  {r['summary']}  "
-                            f"[{', '.join(r['chunks'])}]" for r in rows) or "No changes yet.")
+                            f"[{', '.join(r['chunks'])}]" + (f"  by {r['actor']}" if r["actor"] else "") for r in rows) or "No changes yet.")
     elif args.cmd == "verify":
         same = hpu.verify()
         out({"equal": same}, "Findings match a full recompute." if same else "MISMATCH with full recompute.")
@@ -230,6 +247,10 @@ def run(args: argparse.Namespace) -> int:
         report = hpu.repair(decider=DecisionClient.from_env() if args.decide else None, order=args.order, top=args.top, depth=args.depth, beam=args.beam, max_states=args.max_states)
         hpu.save()
         out(report.to_dict(), report.to_text() + ("\n\nNone applied; use: hpu propose --apply-proposal K" if report.plans else ""))
+    elif args.cmd == "dismiss":
+        entry = hpu.dismiss(_numbers(args.sentences), args.note)
+        hpu.save()
+        out(entry, f"{entry['id']}: {entry['summary']}" + (f"\nstill open: {', '.join(map(str, hpu.unresolved))}" if hpu.unresolved else "\nnothing is left open"))
     elif args.cmd == "source":
         rec = hpu.ingestion
         if not rec:

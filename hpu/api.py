@@ -13,8 +13,10 @@ from .heuristics import (Context, HeuristicProposer, LLMCompiler, Proposal, Temp
                          Verdict, detach, suggest)
 from .impact import Engine, ImpactReport, build_findings, problem_keys, rank_risks
 from .router import Order, RepairReport, Router, classify, subgraph_bits, telemetry
+from .review import dismiss, open_sentences
 from .rules import RULES, Reader, overlay, read_heuristics
 from .search import check_weights
+from .storage import ConflictError, SQLiteStorage, Storage
 from .store import Change, Op, Store, StoreError, natural
 
 
@@ -26,14 +28,19 @@ class Rejected(ValueError):
         super().__init__("proposal rejected: " + "; ".join(verdict.reasons))
 
 
+def _now() -> str:
+    return dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+
+
 class HPU:
     """mode='incremental' re-evaluates only affected nodes; mode='full' is the baseline.
 
     `heuristics` lays extra or patched instructions over the default set. `max_order` is the most
-    expensive reasoning allowed; the default stops short of any model."""
+    expensive reasoning allowed; the default stops short of any model. `actor` is who to name in the log:
+    set it to the signed-in user. `clients` maps an Order to its model; the environment is never consulted."""
 
     def __init__(self, store: Store | None = None, mode: str = "incremental",
-                 heuristics: Any = None, max_order: Order | str = Order.L3_SEARCH):
+                 heuristics: Any = None, max_order: Order | str = Order.L3_SEARCH, actor: str | None = None, clients: Any = None):
         if mode not in ("incremental", "full"):
             raise ValueError(f"unknown mode {mode!r}")
         self.store = store or Store()
@@ -44,7 +51,8 @@ class HPU:
         self.max_order = Order.parse(max_order)
         self.engine = Engine(self.store, overlay(RULES, self.custom) if self.custom else RULES)
         self.mode = mode
-        self.db: Path | None = None
+        self.actor, self.clients = actor, clients or {}
+        self.storage: Storage | None = None
         self.proposals: list[Proposal] = []
         self._proposals_head = -1
         self.ingestion: dict[str, Any] | None = None  # what ingest kept, dropped and why, if the plan came from prose
@@ -53,18 +61,24 @@ class HPU:
 
     # ---- load and save --------------------------------------------------------------------
     @classmethod
-    def load(cls, path: str | Path, mode: str = "incremental", quarantine: bool = False,
+    def load(cls, path: str | Path | Storage, mode: str = "incremental", quarantine: bool = False,
              **options) -> "HPU":
-        """Load .json, .yaml/.yml, or an HPU SQLite database (any other suffix). Options are those of
+        """Load .json, .yaml/.yml, an HPU SQLite database (any other suffix), or a plan in any other Storage. Options are those of
         the constructor; a database brings the heuristics saved with it unless others are given."""
-        path, store = Path(path), Store()
-        if not path.exists():
-            raise StoreError(f"{path} does not exist")
-        if path.suffix in (".json", ".yaml", ".yml"):
-            return cls.from_document(_read(path), mode, quarantine, **options)
-        kv = store.load_db(path)
+        store, storage = Store(), path
+        if isinstance(path, (str, Path)):
+            path = Path(path)
+            if not path.exists():
+                raise StoreError(f"{path} does not exist")
+            if path.suffix in (".json", ".yaml", ".yml"):
+                return cls.from_document(_read(path), mode, quarantine, **options)
+            storage = SQLiteStorage(path)
+        saved = storage.read()
+        if saved is None:
+            raise StoreError(f"{storage} holds no plan")
+        kv = store.restore(saved)
         hpu = cls(store, mode, **{"heuristics": kv.get("heuristics"), **options})
-        hpu.db = path
+        hpu.storage = storage
         saved = kv.get("proposals") or {"head": -1, "items": []}
         hpu.proposals = [Proposal(**p) for p in saved["items"]]
         hpu._proposals_head = saved["head"]
@@ -84,30 +98,40 @@ class HPU:
             hpu.ingestion = record
         return hpu
 
-    def save(self, path: str | Path | None = None, source: bool = True) -> list[str]:
-        """Save to a JSON file, or to SQLite writing only changed chunks. Returns chunks written.
+    def save(self, path: str | Path | Storage | None = None, source: bool = True) -> list[str]:
+        """Save to a JSON file, or to SQLite or another Storage, writing only changed chunks. Returns chunks written.
         `source=False` leaves the memo's sentences and discard log out of a JSON file."""
-        path = Path(path) if path else self.db
-        if path is None:
+        storage = self.storage if path is None else path
+        if storage is None:
             raise StoreError("no database attached; give a path")
-        if path.suffix == ".json":
+        if isinstance(storage, (str, Path)):
+            path = Path(storage)
+            storage = SQLiteStorage(path)
+        if isinstance(path, Path) and path.suffix == ".json":
             doc = self.store.to_document()
             if self.ingestion and source:
                 doc["ingestion"] = self.ingestion
             path.write_text(json.dumps(doc, indent=1, ensure_ascii=False) + "\n")
             return sorted(self.store.hashes)
-        if path != self.db:  # a new database needs every chunk
-            if path.exists():
-                raise StoreError(f"{path} already exists")
-            self.store.unsaved = set(self.store.hashes)
-            self.store._saved_head = 0
         extra = {"proposals": {"head": self._proposals_head, "items": [asdict(p) for p in self.proposals]},
                  "heuristics": {"heuristics": self.custom, "utility": self.custom_utility}}
         if self.ingestion:
             extra["ingestion"] = self.ingestion
-        written = self.store.save_db(path, extra)
-        self.db = path
-        return written
+        batch = self.store.batch(extra, new=storage != self.storage)
+        storage.write(batch)
+        self.store.saved()
+        self.storage = storage
+        return sorted(batch.chunks)
+
+    @property
+    def head(self) -> int:
+        """How many changes the plan has seen. Hand it to a client, and check it with `expect` when they write."""
+        return len(self.store.log)
+
+    def expect(self, head: int) -> None:
+        """Refuse to go on if the plan has changed since `head`. The error's `since` lists what was done."""
+        if head != self.head:
+            raise ConflictError(f"the plan changed since version {head}; it is now at {self.head}", head, self.head, self.store.log[max(head, 0):])
 
     def _seal_all(self) -> None:
         self.store.seal(self.store.members)
@@ -115,8 +139,19 @@ class HPU:
     @property
     def unresolved(self) -> list[int]:
         """Memo sentences that were still under review, or lost figures, when the plan was saved with --accept-loss."""
-        rec = self.ingestion or {}
-        return sorted({d["sentence"] for d in rec.get("review", [])} | set(rec.get("missing_from", [])))
+        return open_sentences(self.ingestion or {})
+
+    def dismiss(self, sentences: Any, note: str = "") -> dict[str, Any]:
+        """Settle memo sentences left open when the plan was saved. Logged like an edit; returns the log entry."""
+        if not self.ingestion:
+            raise StoreError("this plan did not come from a memo")
+        chosen = sorted(set(sentences))
+        if not chosen:
+            raise StoreError("no sentences given")
+        self.ingestion = dismiss(self.ingestion, chosen, self.actor, note)
+        empty = {"nodes": {}, "edges": {}, "meta": {}}
+        return self.store.append_log("review", f"dismiss memo sentences {', '.join(map(str, chosen))}" + (f": {note}" if note else ""), [],
+                                     {"before": empty, "after": empty}, [], _now(), actor=self.actor)
 
     # ---- execution ------------------------------------------------------------------------------
     def apply(self, change: Change, kind: str = "edit") -> ImpactReport:
@@ -147,7 +182,7 @@ class HPU:
             store.last_rewritten = rewritten
         elapsed = (time.perf_counter() - started) * 1000
         entry = store.append_log(kind, change.summary, change.ops, delta, rewritten,
-                                 dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), reverts)
+                                 _now(), reverts, self.actor)
         was, now = problem_levels(result["before"]), problem_levels(after)
         locality = {"mode": self.mode, "chunks_rewritten": len(rewritten),
                     "chunks_total": len(store.hashes), "chunk_ids": rewritten,
@@ -284,6 +319,8 @@ class HPU:
         entry = next((e for e in self.store.log if e["id"].lower() == change_id.lower()), None)
         if entry is None:
             raise StoreError(f"no change {change_id!r} in the history")
+        if entry["kind"] == "review":
+            raise StoreError(f"{entry['id']} settled memo sentences and changed no part of the plan")
         if entry["kind"] == "heuristics":
             raise StoreError(f"{entry['id']} changed the heuristics, not the plan; use reset_heuristics or load the old record")
         after, store = entry["after"], self.store

@@ -40,7 +40,7 @@ python3 -m venv .venv && .venv/bin/pip install -e '.[test]'
 
 `hpu init` starts from the hand-written `data/seed_plan.json` instead. Other commands: `summary`, `status`,
 `add-objective`, `add-plan`, `add-action`, `remove`, `remove-action`, `link`, `unlink`, `set-date`, `apply`, `propose`, `history`,
-`rules`, `verify`, `export`. All take `--json`, `--db` and `--max-order`. State is in `.hpu/plan.db`.
+`rules`, `verify`, `export`, `dismiss`. All take `--json`, `--db` and `--max-order`. State is in `.hpu/plan.db`.
 
 ```python
 from hpu import HPU, ingest
@@ -68,7 +68,7 @@ commitments. The larger effect is on later work: an edit reads a few nodes, not 
 any amount, date, month or count. The exceptions are sentences that call themselves obsolete, restate a target, or are hearsay about
 one; each is logged with that reason. While anything is under review, the retention check fails and `--save` refuses. You can reword the
 memo, use `--llm`, or judge a sentence yourself with `--dismiss N,N`, which is recorded. `--accept-loss` saves anyway; `status`, `summary` and `export`
-then warn about the unresolved sentences every time.
+then warn about the unresolved sentences every time, until you settle them with `hpu dismiss N,N --note "why"`.
 
 The sample memo has two such sentences: an anecdote from October, and a guess about "five or six thousand" signups. The database keeps the
 discard log and the sentences behind every element; `hpu source` shows them. `hpu export` and `ingest --out` include that record, which holds
@@ -218,3 +218,18 @@ Design references, not reimplementations.
 | Formal verification of LLM-assisted plans | [VeriPlan, 2025](https://arxiv.org/abs/2502.17898); [plan verification case study, 2025](https://arxiv.org/abs/2510.03469) |
 
 See `DESIGN.md` for the design note.
+
+## Embedding it in a server
+
+```python
+hpu = HPU.load(storage, actor="user-17", clients={Order.L5_LLM: LLMClient(url, model, key)})
+hpu.expect(head_the_user_saw)      # ConflictError, with the changes made since, if the plan moved on
+hpu.edit_objective("O3", target_value="4.4M")
+hpu.save()                         # ConflictError if another writer got there first
+```
+
+- `storage` is any object with `read` and `write` (`hpu/storage.py`). SQLite is built in. Test your own with `hpu.storage_check.check(make)`.
+- Every log entry and dismissal names its `actor`. The engine records the name it is given; checking who that is remains your job.
+- The library never reads model settings from the environment. Only the `hpu` command does, and `from_env()` if you call it.
+- Use `ingest_text` for text from outside. `ingest` treats a string without a line break as a file path.
+- `result.dismiss([29], actor, note)` settles sentences on the stored result, without running the extraction again.

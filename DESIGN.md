@@ -99,6 +99,11 @@ database and in exported JSON.
 Optionally a decision model scores every discard that was not checked against the graph. At 0.35 or more the sentence goes to review. The
 model can add to the review list but not remove from it, so a wrong answer costs a person a glance and never loses content.
 
+## Storage
+The engine hands a storage one batch: changed chunks, new log entries, and the log length it had read. The storage applies all of it or none, and
+refuses if the length has moved. `storage_check.py` holds the tests any backend must pass, including simultaneous writers. Dismissals add a
+log entry, so they take part in the same check.
+
 ## Kept from the first version
 Chunks, tombstones, the delta log, the reverse dependency index built from recorded reads, and the rule that proposals
 are never applied by the layer that makes them. Incremental results must equal a full recompute, scores included.

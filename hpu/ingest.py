@@ -23,17 +23,11 @@ from .api import HPU
 from .decision import COMMITS, COMMITTED
 from .heuristics import _schema_text, extract_json
 from .ontology import EDGE_TYPES, schema
+from .review import DismissError, IngestError, dismiss as settle
 from .store import StoreError, canonical
 
 CATEGORIES = ("negative_value", "zero_value", "low_value")
 
-
-class IngestError(ValueError):
-    pass
-
-
-class DismissError(IngestError):
-    """The caller's mistake, so a model is not asked to correct it."""
 
 
 # ---- text ------------------------------------------------------------------------------------------
@@ -183,7 +177,8 @@ class CompressionReport:
     missing: list[str]          # figures in compiled sentences that are not in the graph
     provenance: dict[str, list[int]]  # element id -> sentences it came from
     backend: str = "patterns"
-    missing_from: list[int] = field(default_factory=list)  # the sentences those missing figures are in
+    missing_from: list[int] = field(default_factory=list)  # the sentence each of those figures is in, in the same order
+    decisions: list[dict[str, Any]] = field(default_factory=list)  # who settled which sentence, when and why
     second_opinion: dict[str, Any] | None = None  # the decision model's probability for each sentence it was asked about
 
     @property
@@ -243,6 +238,13 @@ class Ingested:
     document: dict[str, Any]
     report: CompressionReport
     sentences: list[Sentence]
+
+    def dismiss(self, sentences: Any, actor: str | None = None, note: str = "") -> "Ingested":
+        """This result with some open sentences settled by a person. Nothing is extracted again."""
+        rec = settle(asdict(self.report), sentences, actor, note)
+        for k in ("discards", "review"):
+            rec[k] = [Discard(**d) for d in rec[k]]
+        return Ingested(self.document, CompressionReport(**rec), self.sentences)
 
     def hpu(self, **options) -> HPU:
         """The plan, carrying its ingestion record: saving the plan saves both."""
@@ -577,10 +579,6 @@ def account(text: str, sentences: list[Sentence], year: int, doc: dict[str, Any]
     opinion = None
     if decider is not None:
         opinion, discards, review = _second_opinion(decider, discards, review)
-    if wrong := sorted(dismiss - {d.sentence for d in review}):
-        raise DismissError(f"cannot dismiss {wrong}: only sentences that need review can be dismissed")
-    discards = discards + [Discard(d.sentence, "low_value", f"dismissed by a person ({d.reason})", d.text) for d in review if d.sentence in dismiss]
-    review = [d for d in review if d.sentence not in dismiss]
     missing, missing_from = [], []
     for n in compiled:
         ids = {i for i, where in provenance.items() if n in where}
@@ -588,12 +586,13 @@ def account(text: str, sentences: list[Sentence], year: int, doc: dict[str, Any]
         have = _leaves(near)
         for v in sorted(_figures(sentences[n - 1].text, year) - have, key=str):
             missing.append(f"{v} from sentence {n}: {sentences[n - 1].text}")
-            missing_from += [n] if n not in missing_from else []
+            missing_from.append(n)
     raw, packed = text.encode(), canonical(doc).encode()
-    return Ingested(doc, CompressionReport(
+    result = Ingested(doc, CompressionReport(
         len(raw), len(packed), len(canonical(pack(doc)).encode()), len(gzip.compress(raw, mtime=0)), len(gzip.compress(packed, mtime=0)), len(text.split()),
         len(sentences), len(compiled), len(doc["nodes"]), len(doc["edges"]), inferred,
-        sorted(discards, key=lambda d: d.sentence), review, missing, provenance, backend, missing_from, opinion), sentences)
+        sorted(discards, key=lambda d: d.sentence), review, missing, provenance, backend, missing_from, [], opinion), sentences)
+    return result.dismiss(dismiss) if dismiss else result
 
 
 def _second_opinion(decider: Any, discards: list[Discard], review: list[Discard]) -> tuple[dict, list[Discard], list[Discard]]:
@@ -612,11 +611,17 @@ def _second_opinion(decider: Any, discards: list[Discard], review: list[Discard]
 
 def ingest(source: str | Path, client: Any = None, rounds: int = 3, dismiss: Any = (), decider: Any = None) -> Ingested:
     """Compile a document. `source` is a path, or the text itself if it has several lines.
+    A string without a line break is a path, so use ingest_text for text from outside.
     With `client` (anything with complete(system, user)), a model does the extraction.
     `dismiss` lists the numbers of sentences under review that a person has judged not to matter.
     `decider` (anything with probability(text, question)) gives a second opinion on every discard."""
-    dismiss = frozenset(dismiss)
     text = source if isinstance(source, str) and "\n" in source else Path(source).read_text()
+    return ingest_text(text, client, rounds, dismiss, decider)
+
+
+def ingest_text(text: str, client: Any = None, rounds: int = 3, dismiss: Any = (), decider: Any = None) -> Ingested:
+    """Like `ingest`, but the argument is always the memo itself. This never opens a file."""
+    dismiss = frozenset(dismiss)
     if client is not None:
         return _with_model(text, client, rounds, dismiss, decider)
     x = Extractor(text).run()

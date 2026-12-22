@@ -185,7 +185,7 @@ def test_llm_client_speaks_the_openai_protocol(monkeypatch):
         client.complete("sys", "hi")  # server is gone
     monkeypatch.delenv("HPU_LLM_MODEL", raising=False)
     with pytest.raises(LLMError, match="HPU_LLM_MODEL"):
-        LLMClient()
+        LLMClient.from_env()
 
 
 # ---- CLI ----

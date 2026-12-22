@@ -119,17 +119,14 @@ class LLMError(RuntimeError):
 class LLMClient:
     """Minimal OpenAI-compatible chat client (Ollama, vLLM, hosted APIs); standard library only."""
 
-    def __init__(self, base_url: str | None = None, model: str | None = None,
-                 api_key: str | None = None, timeout: float = 120, extra: dict[str, Any] | None = None):
-        self.base_url = (base_url or os.environ.get("HPU_LLM_BASE_URL")
-                         or "http://localhost:11434/v1").rstrip("/")
-        self.model = model or os.environ.get("HPU_LLM_MODEL") or ""
-        self.api_key = api_key or os.environ.get("HPU_LLM_API_KEY")
+    def __init__(self, base_url: str, model: str, api_key: str | None = None, timeout: float = 120, extra: dict[str, Any] | None = None):
+        """Uses exactly what it is given. Only `from_env` reads the environment, so one customer's missing key can
+        never be filled in with another's."""
+        self.base_url, self.model, self.api_key = (base_url or "").rstrip("/"), model or "", api_key
         self.timeout = timeout
         self.extra = extra or {}  # merged into the request body, e.g. max_tokens or chat_template_kwargs
-        if not self.model:
-            raise LLMError("set HPU_LLM_MODEL to the model to use (and HPU_LLM_BASE_URL unless "
-                           "it is a local Ollama)")
+        if not self.model or not self.base_url:
+            raise LLMError("a model client needs a base URL and a model name")
 
     @classmethod
     def from_env(cls, prefix: str = "HPU_LLM") -> "LLMClient":
@@ -142,7 +139,9 @@ class LLMClient:
                 raise ValueError("_EXTRA must be a JSON object")
         except ValueError as err:
             raise LLMError(f"bad {prefix} settings: {err}") from err
-        return cls(get("BASE_URL"), get("MODEL"), get("API_KEY"), timeout, extra)
+        if not get("MODEL"):
+            raise LLMError(f"set {prefix}_MODEL to the model to use (and {prefix}_BASE_URL unless it is a local Ollama)")
+        return cls(get("BASE_URL") or "http://localhost:11434/v1", get("MODEL"), get("API_KEY"), timeout, extra)
 
     def complete(self, system: str, user: str) -> str:
         body = {"model": self.model, "temperature": 0, "messages": [
@@ -194,9 +193,9 @@ def _schema_text() -> str:
 class LLMProposer(HeuristicProposer):
     """Generate-test loop: the model proposes, the core's critique goes back into the prompt."""
 
-    def __init__(self, client: Any = None, rounds: int = 3, require: Callable[[Change], str] | None = None):
+    def __init__(self, client: Any, rounds: int = 3, require: Callable[[Change], str] | None = None):
         """`require` returns why a valid change is still not enough, or an empty string."""
-        self.client, self.rounds, self.require = client or LLMClient(), rounds, require
+        self.client, self.rounds, self.require = client, rounds, require
 
     def propose(self, ctx: Context) -> list[Proposal]:
         system = ("You propose repairs to a business plan stored as a typed graph. Reply with only a JSON "
@@ -248,8 +247,8 @@ class LLMProposer(HeuristicProposer):
 class LLMCompiler:
     """Optional natural-language front-end: same contract as `compile_nl`, with the model as parser."""
 
-    def __init__(self, client: Any = None, rounds: int = 3):
-        self.client, self.rounds = client or LLMClient(), rounds
+    def __init__(self, client: Any, rounds: int = 3):
+        self.client, self.rounds = client, rounds
 
     def compile(self, text: str, elements: dict[str, Any], critic: Callable[[Change], Verdict]) -> Change:
         system = ('Translate the request into one JSON object {"summary", "ops": [...]} that edits the plan '

@@ -91,7 +91,7 @@ def test_llm_compiles_an_edit_the_grammar_cannot(llm):
 @pytest.mark.parametrize("order", ["L4", "L5"])
 def test_llm_proposes_a_repair_that_verifies(llm, squeezed, order):
     before = squeezed.store.to_document()
-    report = squeezed.repair(order=order)
+    report = squeezed.repair({Order.parse(order): llm}, order=order)
     print("\n" + report.to_text())
     for plan in report.plans:
         print(json.dumps(plan.change["ops"], indent=1))

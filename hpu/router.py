@@ -6,7 +6,6 @@ a repair the tiers really are separate steps, run one after another until one is
 from __future__ import annotations
 
 import enum
-import os
 import time
 from dataclasses import asdict, dataclass, field
 from typing import TYPE_CHECKING, Any, Callable
@@ -14,7 +13,7 @@ from typing import TYPE_CHECKING, Any, Callable
 from .compiler import CompileError
 from .decision import DecisionError
 from .judge import Judge
-from .heuristics import LLMClient, LLMCompiler, LLMError, LLMProposer, Proposal
+from .heuristics import LLMCompiler, LLMError, LLMProposer, Proposal
 from .impact import rank_risks, telemetry_text
 from .search import RepairPlan, Search
 from .store import canonical, natural
@@ -207,21 +206,16 @@ def gap(hpu: "HPU", change: Any, left: list[str]) -> str:
 
 
 class Router:
-    """`clients` maps L4_MODEL and L5_LLM to objects with complete(system, user). Without them the
-    environment is consulted, and only when the ceiling allows a model at all."""
+    """`clients` maps L4_MODEL and L5_LLM to objects with complete(system, user). A missing one
+    means that order is not configured. The environment is never consulted."""
 
     def __init__(self, hpu: "HPU", clients: dict[Order, Any] | None = None, decider: Any = None):
-        self.hpu, self.clients = hpu, clients or {}
+        self.hpu, self.clients = hpu, {**dict(hpu.clients), **(clients or {})}
         self.judge = Judge(hpu, decider) if decider is not None else None
 
     def client(self, order: Order) -> Any:
         """The model for this order, or None when none is configured."""
-        if order in self.clients:
-            return self.clients[order]
-        prefix = "HPU_SMALL_LLM" if order is Order.L4_MODEL else "HPU_LLM"
-        if not os.environ.get(f"{prefix}_MODEL"):
-            return None
-        return LLMClient.from_env(prefix)
+        return self.clients.get(order)
 
     # ---- queries -------------------------------------------------------------------------------------
     def ask(self, about: str = "state", node: str | None = None, max_order: "Order | str | None" = None) -> dict[str, Any]:
