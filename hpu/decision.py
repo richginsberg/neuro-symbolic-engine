@@ -1,7 +1,7 @@
 """Client for a decision server: typed questions about a text in, probabilities out.
 
 Such a model writes no text, so it cannot propose repairs or compile a memo. It can judge what the other parts
-produce. Nothing in the core calls it yet; the live tests do."""
+produce: `ingest(..., decider=...)` asks it about every sentence that was about to be discarded."""
 from __future__ import annotations
 
 import json
@@ -13,8 +13,11 @@ from typing import Any
 
 from .heuristics import LLMError
 
-COMMITS = {"type": "noul", "instructions": "Does this sentence from a strategy memo state a plan, limit, target, hire, "
-           "budget or deadline that the company is currently committed to?"}
+COMMITS = {"type": "noul", "instructions": "The state is one sentence from a company strategy memo. Does it commit the company to "
+           "something now: a decision, plan, limit, target, hire, closure, budget, deadline or dependency? Answer no for opinions, "
+           "history, greetings, jokes, rumours, and for plans the sentence says were dropped."}
+# Set below one half on purpose: a needless review costs a glance, a lost commitment costs the plan.
+COMMITTED = 0.35
 SOUND = {"type": "noul", "instructions": "Is this a sensible way for the company to fix the problem described?"}
 
 

@@ -146,6 +146,61 @@ def test_the_record_is_saved_with_the_plan(memo, tmp_path, capsys):
     assert main(["source", "--db", str(tmp_path / "q.db")]) == 2
 
 
+class Decider:
+    """Sure that sentences about Berlin or contractors are commitments, and that nothing else is."""
+
+    def __init__(self):
+        self.asked = []
+
+    def probability(self, state, question):
+        self.asked.append(state)
+        return 0.9 if "Berlin" in state or "contractors" in state else 0.1
+
+
+FIGURELESS = SHORT + "\nWe are closing the Berlin office.\nWe are no longer hiring contractors.\nTo repeat, active clinics go from 40 to 90 by December 15.\nLunch is at twelve.\n"
+
+
+def test_second_opinion_rescues_commitments_without_figures():
+    alone = ingest(FIGURELESS).report
+    assert {"We are closing the Berlin office.", "We are no longer hiring contractors."} <= {d.text for d in alone.discards}
+    decider = Decider()
+    r = ingest(FIGURELESS, decider=decider).report
+    review = {d.text: d.reason for d in r.review}
+    assert set(review) == {"We are closing the Berlin office.", "We are no longer hiring contractors.", "Lunch is at twelve."}
+    assert "90% likely a commitment (was zero_value: filler" in review["We are closing the Berlin office."]
+    assert "10% likely" in review["Lunch is at twelve."]  # a low score informs the person; it does not clear the sentence
+    assert not any("To repeat" in s or "We commit" in s for s in decider.asked)  # compiled or checked against the graph
+    assert len(r.discards) + len(r.review) + r.compiled == r.sentences and "moved 2 from the discards" in r.to_text()
+
+
+def test_second_opinion_can_be_dismissed_and_is_saved(tmp_path):
+    numbers = [d.sentence for d in ingest(FIGURELESS, decider=Decider()).report.review]
+    result = ingest(FIGURELESS, decider=Decider(), dismiss=numbers)
+    assert result.report.retained
+    result.hpu().save(tmp_path / "p.db")
+    assert HPU.load(tmp_path / "p.db").ingestion["second_opinion"]["flagged"] == numbers[:2]
+
+
+def test_second_opinion_applies_to_a_model_too():
+    text = TEXT.replace("Nice day.", "We are closing the Berlin office.")
+    reply = {**GRAPH, "discards": [{"sentence": 3, "category": "zero_value", "reason": "?"}]}
+    assert 3 in [d.sentence for d in ingest(text, Scripted(json.dumps(reply)), decider=Decider()).report.review]
+    client = Scripted(json.dumps(reply))
+    with pytest.raises(IngestError, match="cannot dismiss"):  # and is not sent back to the model as its mistake
+        ingest(text, client, dismiss=[1])
+    assert len(client.prompts) == 1
+
+
+def test_a_missing_decider_is_an_error_not_a_skip(tmp_path, monkeypatch, capsys):
+    from hpu.decision import DecisionClient
+    from hpu.heuristics import LLMError
+    with pytest.raises(LLMError):
+        ingest(SHORT, decider=DecisionClient("http://127.0.0.1:9", timeout=2))
+    monkeypatch.delenv("HPU_DECISION_BASE_URL", raising=False)
+    assert main(["ingest", str(MEMO), "--decide", "--save", "--db", str(tmp_path / "p.db")]) == 2
+    assert "HPU_DECISION_BASE_URL" in capsys.readouterr().err and not (tmp_path / "p.db").exists()
+
+
 def test_repeatable():
     assert ingest(MEMO).report.to_dict() == ingest(MEMO).report.to_dict()
 

@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from hpu import HPU, ingest
-from hpu.decision import COMMITS, SOUND, DecisionClient
+from hpu.decision import SOUND, DecisionClient
 from hpu.heuristics import LLMClient, LLMCompiler, extract_json
 
 pytestmark = pytest.mark.live
@@ -122,16 +122,26 @@ def test_decision_model_is_not_a_stand_in(decider):
     assert got == ["billing", "support", "sales"]
 
 
-def test_decider_catches_silent_loss(decider):
-    """A second opinion on everything the pattern extractor did not compile."""
-    report = ingest(MEMO).report
-    scores = {d.text: decider.probability(d.text, COMMITS) for d in report.discards + report.review}
-    for text, p in sorted(scores.items(), key=lambda x: -x[1]):
-        print(f"\n  {p:.2f}  {text}", end="")
-    lost = [p for t, p in scores.items() if "capped" in t or "four more" in t]
-    noise = [p for t, p in scores.items() if "joked" in t or "coffee" in t or "proud" in t]
-    assert len(lost) == 2 and len(noise) == 3
-    assert min(lost) > max(noise), "lost commitments do not stand out from the noise"
+# Written after the question and threshold were fixed, so they were not tuned to these.
+COMMITMENTS = ["Hiring is frozen outside engineering.", "The Lyon warehouse shuts this summer.", "Every launch needs legal approval first.",
+               "We are moving all customers to the new billing system.", "Priya takes over the partner programme.",
+               "Free trials are being discontinued.", "The rebrand waits until the platform migration is finished.",
+               "Travel outside Europe requires board approval."]
+NOISE = ["The new coffee machine is a triumph.", "I still remember our first customer call.", "Our rivals have all raised prices.",
+         "Some of you asked about a four-legged office mascot.", "It was a hard year and you were brilliant.",
+         "We considered buying a competitor but walked away.", "I wonder whether podcasts would work for us.", "The view from the new office is lovely."]
+
+
+def test_decider_rescues_commitments_without_figures(decider):
+    memo = MEMO.read_text() + "\n" + "\n".join(COMMITMENTS + NOISE) + "\n"
+    report = ingest(memo, decider=decider).report
+    for d in sorted(report.discards + report.review, key=lambda d: -report.second_opinion["scores"].get(str(d.sentence), 0)):
+        print(f"\n  {report.second_opinion['scores'].get(str(d.sentence), 0):.2f} {'review ' if d in report.review else 'discard'} {d.text}", end="")
+    review = {d.text for d in report.review}
+    assert {"Marketing is capped at $1.2M.", "We will hire four more enterprise sellers by April."} <= review
+    missed, needless = [s for s in COMMITMENTS if s not in review], [s for s in NOISE if s in review]
+    print(f"\n  rescued {len(COMMITMENTS) - len(missed)} of {len(COMMITMENTS)}, needless reviews {len(needless)} of {len(NOISE)}")
+    assert len(missed) <= 1 and len(needless) <= 1
 
 
 def test_decider_weighs_verified_plans(decider, squeezed):

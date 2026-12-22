@@ -91,6 +91,9 @@ or a restatement) or `low_value` (colour). A separate detector looks for binding
 figure or date. A sentence it flags that was neither compiled nor explained, or a compiled sentence whose figures are missing from the
 graph, fails the retention check until a person dismisses it by number. The record is saved in the database with the plan.
 
+Optionally a decision model scores every discard that was not checked against the graph. At 0.35 or more the sentence goes to review. The
+model can add to the review list but not remove from it, so a wrong answer costs a person a glance and never loses content.
+
 ## Kept from the first version
 Chunks, tombstones, the delta log, the reverse dependency index built from recorded reads, and the rule that proposals
 are never applied by the layer that makes them. Incremental results must equal a full recompute, scores included.

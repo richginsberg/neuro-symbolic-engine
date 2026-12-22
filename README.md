@@ -72,8 +72,11 @@ memo, use `--llm`, or judge a sentence yourself with `--dismiss N,N`, which is r
 The sample memo has two such sentences: an anecdote from October, and a guess about "five or six thousand" signups. The database keeps the
 discard log and the sentences behind every element; `hpu source` shows them.
 
-A commitment with no figure and no binding word, such as "We are closing the Berlin office", can still be logged as filler. Read
-`zero_value` in the log, or use a model.
+A commitment with no figure and no binding word, such as "We are closing the Berlin office", can still be logged as filler.
+**`--decide` closes most of that gap.** It asks the Decision Engine about every discard, except restated targets and superseded sentences,
+and sends likely commitments to review. It can only add to the review list, never clear a sentence. The scores are saved with the plan. The
+cut-off is 0.35, below one half on purpose: a needless review costs a glance. If the server is unreachable, the command fails instead of
+skipping the check. It sends those sentences to the server in `HPU_DECISION_BASE_URL`; see [docs/live-tests.md](docs/live-tests.md).
 
 The default extractor is a pattern parser for this kind of English, not general language understanding. It expects:
 `committed to growing X from A to B by DATE`; `we have N <team>`; `the <x> budget is $N`; `<x> spend must not exceed $N`;
@@ -140,13 +143,13 @@ explore about a hundred states, far below 10^9. For edits, L0 to L2 share one en
 needed to settle the edit. For repairs the tiers run one after another.
 
 The default ceiling is L3. Models are called only with `--max-order L4` or `L5`, or an explicit `--llm`, and that sends plan
-content to the configured endpoint. 
+content to the configured endpoint.
 
 A model's repair must clear every problem by itself. It may not raise a contribution without putting existing people or budget behind it, or
 invent a resource; an earlier finish or a backed increase is shown as an assumption and costs utility.
 
 The default tests use scripted replies. The [live tests](docs/live-tests.md) have been run against Qwen4-35B-A3B (FP8) and the Decision
-Engine (pplx-decider v1.3) on RunPod; results are in that guide. The Decision Engine is not wired into the router.
+Engine (pplx-decider v1.3) on RunPod; results are in that guide. The Decision Engine checks ingestion (`--decide`); it is not wired into the router.
 
 ## Locality
 

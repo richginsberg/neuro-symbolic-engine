@@ -9,6 +9,7 @@ from pathlib import Path
 
 from .api import HPU
 from .compiler import CompileError, compile_json
+from .decision import DecisionClient
 from .heuristics import LLMClient, LLMCompiler, LLMError, LLMProposer
 from .hif import render
 from .impact import telemetry_text
@@ -49,6 +50,7 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--save", action="store_true", help="create the plan database from it")
     c.add_argument("--accept-loss", action="store_true", help="save even if the retention check fails")
     c.add_argument("--llm", action="store_true", help="extract with the configured LLM instead of patterns")
+    c.add_argument("--decide", action="store_true", help="have the configured decision server double-check every discard")
     c.add_argument("--dismiss", metavar="N,N", default="", help="sentences under review that you have judged not to matter; recorded")
     c.add_argument("--all", action="store_true", help="list every discarded sentence")
     c = add("source", "the memo behind a saved plan: what was discarded, or the sentences behind one element")
@@ -177,7 +179,8 @@ def run(args: argparse.Namespace) -> int:
         return 0
     if args.cmd == "ingest":
         result = ingest(Path(args.file), LLMClient.from_env() if args.llm else None,
-                        dismiss=[int(n) for n in args.dismiss.split(",") if n.strip()])
+                        dismiss=[int(n) for n in args.dismiss.split(",") if n.strip()],
+                        decider=DecisionClient.from_env() if args.decide else None)
         if args.save:
             if not (result.report.retained or args.accept_loss):
                 raise StoreError("not saved: content would be lost. Put it in the memo in other words, use --llm, or --dismiss N,N\n" + result.report.to_text(0))

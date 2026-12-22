@@ -7,7 +7,8 @@ The default test run never calls a model. These tests do, and only when you ask 
 | A text model: Qwen3.8-27B, Qwen4-35B, ... | compile a memo, parse free-form edits, propose repairs (tiers L4 and L5) | `config/llm.env` |
 | The Decision Engine: decision-rust or decision-python | give probabilities: did a discarded sentence matter, does a verified plan look sensible | `config/decision.env` |
 
-The Decision Engine writes no text, so it cannot fill L4 or L5. It is called only by these tests; the router does not use it.
+The Decision Engine writes no text, so it cannot fill L4 or L5. `hpu ingest --decide` uses it to double-check
+discards; the router does not use it.
 
 ## 1. Start the servers
 
@@ -66,7 +67,7 @@ One side only: add `-k llm` or `-k deci`. A server without a config file is skip
 | `llm_proposes_a_repair_that_verifies` (L4, L5) | a proposal clears the problem by itself, invents no resources or unbacked figures, and beats doing nothing |
 | `decision_server_contract` | routes, auth and answer shapes match |
 | `decision_model_is_not_a_stand_in` | three obvious questions are answered correctly |
-| `decider_catches_silent_loss` | the two commitments the patterns cannot compile score above all the noise |
+| `decider_rescues_commitments_without_figures` | at most 1 of 8 commitments is missed and at most 1 of 8 harmless sentences is flagged |
 | `decider_weighs_verified_plans` | it answers; its scores are printed beside the utilities for you to compare |
 
 A failure in the middle rows can simply mean the model is not good enough. That is a result worth recording.
@@ -76,13 +77,18 @@ plan is consistent, not that its claims are true.
 
 ### Results on 2026-12-22
 
-Qwen4-35B-A3B FP8 and pplx-decider v1.3 (NVFP4), both on RunPod. All nine tests pass with the current code. These are single small
+Qwen4-35B-A3B FP8 and pplx-decider v1.3 (NVFP4), both on RunPod. All nine tests have passed with the current code, though the
+repair tests do not pass every time. These are single small
 examples, not an accuracy measurement.
 
 - **Ingestion:** Qwen compiled the reworded memo in about 7 s: the $1.2M cap and the four hires are kept, the $50M joke went to review.
-- **Repairs:** every repair run with the final rules passed (two each at L4 and L5, 6 to 16 s). They rest on the model's own claims, such as a
-  new action adding $700K. Before those rules, Qwen closed the gap by declaring larger contributions or inventing a budget.
-- **Decision Engine:** 0.99 for both lost commitments, 0.03 or less for the noise. It scored the three search plans 0.34, 0.32 and 0.49, so it
+- **Repairs:** 8 of 9 repair runs with the final rules passed, in 6 to 32 s. In the other, Qwen used all five attempts without a valid plan, so
+  expect this test to fail now and then. Passing plans rest on the model's own claims, such as a new action adding $700K. Before those rules,
+  Qwen closed the gap by declaring larger contributions or inventing a budget.
+- **Decision Engine on ingestion:** on 16 sentences written after the question and cut-off were fixed, it scored the 8 commitments 0.73 or more
+  and the 8 harmless ones 0.02 or less. On the sample memo it was asked about 60 sentences and added one needless review (39). An earlier
+  wording of the question missed several commitments without figures, so treat the wording as part of the model.
+- **Decision Engine on plans:** it scored the three search plans 0.34, 0.32 and 0.49, so it
   does not strongly back the plans that utility ranks at 89.6, 89.6 and 88.8.
 - **Stalls:** two Qwen requests during development had not returned after 80 s or more. The cause is not known.
 
@@ -94,6 +100,13 @@ set -a && . config/llm.env && set +a && export HPU_DB=.hpu/live.db && .venv/bin/
 
 ```bash
 set -a && . config/llm.env && set +a && export HPU_DB=.hpu/live.db && .venv/bin/hpu change --objective O2 --set target_value=2x --set deadline=2027-06-30 && .venv/bin/hpu repair --max-order L4
+```
+
+Double-check the pattern extractor with the Decision Engine. Expect a refusal listing sentences 29, 39 and 87; add `--dismiss 29,39,87` once
+you agree that none is a commitment.
+
+```bash
+set -a && . config/decision.env && set +a && .venv/bin/hpu ingest data/strategy_memo.md --decide --save --db .hpu/decided.db
 ```
 
 A model picks its own ids, so check which objective is `O2` with `hpu summary`. Search is expected to find nothing acceptable for this
