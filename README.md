@@ -1,17 +1,22 @@
 # Heuristic Processing Unit (HPU)
 
-A business plan stored as a typed graph, and a deterministic engine that works out what breaks
-when you edit it. A working prototype; the core needs no LLM and no network.
+A prototype of **compressed (compiled) structured reasoning** over a business plan.
+
+- **Knowledge is data**: a typed, versioned graph.
+- **Heuristics are instructions**: records in `data/heuristics.json`, run by one interpreter.
+- **Reasoning is applying heuristics to knowledge**, with the least reasoning that settles the question.
+- **Compression is lossy by design**: a memo becomes a graph plus a log of what was thrown away and why.
+
+The core needs no LLM and no network. `DESIGN.md` has the formulas and policies.
 
 ```
- NL / UI change ──► [Compiler]  ──typed Change──►  [HPU core: deterministic]
-                    compiler.py                     store.py   chunked graph, delta log
-                    schema checks,                  rules.py   rule table, constraints
-                    entity resolution               impact.py  propagation, report
-                          ▲                                 │
-                          │ verifier reasons                │ ImpactReport
-                    [Heuristic layer: templates or LLM] ◄───┘
-                    heuristics.py   proposes typed changes, never commits
+ memo ──► [ingest] ──graph + discard log──►  [HPU core: deterministic]  ◄── heuristics.json
+                                              store.py   chunked graph, delta log      (instructions)
+ edit ──► [compiler] ──typed Change──►        rules.py   interpreter
+                                              impact.py  findings + graded facts
+                                                   │ ImpactReport + telemetry
+                                              [router]  L0 lookup → L1 rules → L2 graded → L3 search → L4/L5 model
+                                                   │ ranked repairs, each checked by the core, never auto-applied
 ```
 
 ## Run it
@@ -23,116 +28,145 @@ python3 -m venv .venv && .venv/bin/pip install -e '.[test]'
 ```
 
 ```bash
-.venv/bin/hpu init
-.venv/bin/hpu change --objective O3 --set target_value=2x --set deadline=2027-06-30
-.venv/bin/hpu add-objective --statement "Launch in EU" --metric arr --target 1.5M --deadline 2027-12-31
-.venv/bin/hpu remove-action A12
-.venv/bin/hpu propose                       # numbered repairs, each already checked
+.venv/bin/hpu ingest data/strategy_memo.md --save          # compile prose into the plan database
+.venv/bin/hpu change --objective O2 --set target_value=4.4M --set deadline=2027-08-31
+.venv/bin/hpu ask risk                                     # graded: which objectives, how strongly, why
+.venv/bin/hpu repair                                       # lowest sufficient order; ranked plans
 .venv/bin/hpu propose --apply-proposal 1
-.venv/bin/hpu rollback CH0003
+.venv/bin/hpu heuristics --load data/house_rules.json      # change behaviour without touching Python
+.venv/bin/hpu rollback CH0001
 ```
 
-`change --nl "Double the Q3 enterprise revenue target and move it up to June"` does the same edit
-in words. `change --element` edits anything else (`H1 --set holds=false`). Other commands: `summary`,
-`status`, `add-plan`, `add-action`, `remove`, `link`, `unlink`, `set-date`, `apply`, `history`, `rules`,
-`verify`, `export`. Every command takes `--json` and `--db`. State is in `.hpu/plan.db`.
+`hpu init` starts from the hand-written `data/seed_plan.json` instead. Other commands: `summary`, `status`,
+`add-objective`, `add-plan`, `add-action`, `remove`, `remove-action`, `link`, `unlink`, `set-date`, `apply`, `propose`, `history`,
+`rules`, `verify`, `export`. All take `--json`, `--db` and `--max-order`. State is in `.hpu/plan.db`.
 
 ```python
-from hpu import HPU
-hpu = HPU.load("data/seed_plan.json")
-report = hpu.edit_objective("O3", target_value="2x", deadline="2027-06-30")
-print(report.to_text())          # or report.to_dict()
-hpu.rollback(report.change_id)
+from hpu import HPU, ingest
+hpu = ingest("data/strategy_memo.md").hpu()
+report = hpu.edit_objective("O2", target_value="4.4M", deadline="2027-08-31")
+print(report.to_text(), hpu.repair().to_text())
+hpu.apply_proposal(1)
 ```
 
-## Compression, compiler, target machine
+## 1. Lossy compression
 
-- **Compression.** In prose, one commitment is restated in many places. Here it is one node with explicit
-  edges, so an edit touches one place and its consequences are computed.
-- **Compiler.** Flags, sentences and LLM output all become the same thing: a `Change`, a list of
-  primitive ops (`set`, `add_node`, `add_edge`, ...). It is validated before anything commits. Unclear
-  input is rejected, not guessed at.
-- **Target machine.** The core executes a `Change`: it applies the ops, runs the rules, and reports. The
-  same plan and change always give the same report.
-- **Heuristic layer.** Works from the report and a detached copy of the affected subgraph. Its proposals go
-  back through the compiler and the core, which refuses any that introduce a new hard problem and says why.
+`ingest` reads sentences, compiles the binding ones, and files every other one as `negative_value` (obsolete, or
+contradicts a commitment), `zero_value` (filler or a restatement) or `low_value` (colour), with a reason.
 
-## Ontology
+| The sample memo, 1,573 words | Memo | Graph | Ratio |
+|---|---|---|---|
+| As JSON | 70,224 bits | 51,240 bits | 1.37x |
+| As rows (schema shared) | 70,224 bits | 36,368 bits | 1.93x |
+| JSON, both gzipped | 29,664 bits | 14,336 bits | 2.07x |
 
-Node types: Intent, Strategy, Objective, Plan, Action, Constraint, Resource, Metric, Dependency, and
-Assumption (added so that `assumes` has a typed target). Fields are in `hpu/ontology.py`, along with the
-allowed endpoints and attributes of each edge type. Bad edits are rejected whole. When loading a file,
-`--quarantine` sets bad elements aside instead.
+36 nodes and 61 edges; 48 of 109 sentences compiled. The ratio is modest because the memo is dense with real
+commitments. The larger effect is on later work: an edit reads a few nodes, not the memo.
 
-Modelling choices worth knowing:
+A second detector, independent of the extraction patterns, looks for binding language. If a sentence sounds binding
+but was not compiled, or a figure in a compiled sentence is not in the graph, the retention check fails and
+`--save` refuses (`--accept-loss` overrides).
 
-- An objective's metric is its `measured_by` edge. `--set target_metric=arr` rewires that edge.
-- `supports` carries the action's planned `contribution` in metric units. Mark it `realized` once the
-  metric's `current_value` includes it, or it is counted twice.
-- `target_basis` is `absolute` (the metric reaches X) or `delta` (add X). If a new objective's target is
-  already met by the current value, it is read as `delta`, and the report says so.
-- Removing something leaves a tombstone, so dependents can say what they lost.
+The default extractor is a pattern parser for this kind of English, not general language understanding. It expects:
+`committed to growing X from A to B by DATE`; `we have N <team>`; `the <x> budget is $N`; `<x> spend must not exceed $N`;
+`Project <Name>` with `from DATE to DATE`, people, spend, `add N to X`, `depends on`, `must not start until`; and
+`assumes that`. Plans and links to strategies are inferred, and the report lists them. `--llm` swaps in a model; its
+output goes through the same validation and retention check.
 
-`data/seed_plan.json` is an FY27 B2B SaaS plan: 56 elements plus 13 dependency records.
+## 2. Heuristics are instructions
 
-## Rules
-
-`hpu rules` prints the table with each rule in Horn style. Constraints are data:
+`data/heuristics.json` holds 54 records: 21 `evaluate` (findings), 15 `derive` (graded facts), 18 `repair` (typed edits).
+`hpu heuristics [ID]` prints what actually executes:
 
 ```
-usage(R1) <= 1200000        finish(A3) < start(A9)        target(O1) >= 100        holds(H2)
+A-OVERDUE  evaluate Action  salience 45  certainty 0.9
+    if today := meta('as_of')
+    and today and get(self, 'status') != 'done' and get(self, 'due_date') < today
+    then stale: slipped: due {get(self, 'due_date')}, still {get(self, 'status')} on {today}
 ```
 
-| Result | Cause |
+- Load a file of new records or patches, such as `{"id": "R-COMPRESS", "enabled": false}`. They are saved with the plan and
+  logged; `--disable`, `--enable` and `--reset` do the obvious things.
+- `salience` settles conflicts: which cause explains a node, which producer of a fact wins, the order of repairs.
+- Python keeps the interpreter and about 45 named primitives (`overflow`, `peak`, `unmet`, `ramp`, ...). A heuristic that
+  needs a new primitive does need Python.
+- Expressions are parsed to a whitelist, never passed to `eval`. Mistakes are refused and the old set stays.
+
+## 3. Graded reasoning
+
+Each finding has a `confidence` (how sure), a `degree` (how bad) and an `order`. Soft limits strain gradually from 5% below the
+limit. Doubt about an action combines supporting and weakening evidence with MYCIN certainty factors and flows down
+dependencies. Objectives get an expected coverage, a risk, and an exposure that ranks them. Every score lists its evidence.
+The certainties are my starting judgements, not calibrated against outcomes: use them to rank, not as probabilities.
+
+## 4. Trade-off search
+
+A beam search over one to three moves, scored by an explicit utility whose weights are in `heuristics.json`. For the edit
+above (more revenue, a month sooner), with O2's target kept in the first and given up in the second:
+
+| Plan | Utility |
 |---|---|
-| **invalid** | hard constraint broken, resource over-allocated or unavailable, precondition failed, upstream removed or invalid |
-| **stale** | upstream stale or late, overdue, finishes after its objective's deadline, supports no active objective, plan's basis changed |
-| **uncovered** | objective has no plan, no valid action in time, or too little planned contribution |
+| Finish Lighthouse a month sooner with 4 sellers, and add $49K to the Launchpad budget | 89.6 |
+| Best single step that gives up part of the goal | 71.6 |
+| Do nothing | 63.6 |
 
-Every finding has a trace from the symptom to the root cause. When a budget or team is over its limit,
-capacity goes to finished work first, then by objective priority, start date and id; only what does not
-fit is flagged. An invalid action still holds its budget until someone removes it. Finished work is
-never invalidated.
+- The weights encode a preference: changing a goal is expensive. Set them differently and the ranking changes.
+- Moves that need something the graph does not record say so, for example that extra spend returns 60% of its average so far.
+  The 60% is an assumption in the data file.
+- A plan that clears every problem but scores below doing nothing is shown and marked as not acceptable.
 
-To add a rule, write a function with `@rule(...)` in `hpu/rules.py`. It becomes incremental automatically,
-because its reads are recorded. It must respect the order: constraints and resources, actions, plans,
-objectives.
+## 5. Reasoning orders
+
+| Order | Nominal scale | Used for |
+|---|---|---|
+| `L0_BOOLEAN` | 10^0 | lookups; edits that break nothing |
+| `L1_RULES` | 10^5 | consequences by chaining; the one obvious repair |
+| `L2_GRADED` | 10^5 to 10^7 | matters of degree; choosing among several single-step repairs |
+| `L3_SEARCH` | 10^9 to 10^12 | multi-step trade-offs |
+| `L4_MODEL` | 10^12 to 10^13 | a small model, via `HPU_SMALL_LLM_MODEL` and `HPU_SMALL_LLM_BASE_URL` |
+| `L5_LLM` | 10^14 to 10^17 | a large model, via `HPU_LLM_MODEL`, `HPU_LLM_BASE_URL`, `HPU_LLM_API_KEY` |
+
+Every report carries the order used, why it escalated, and measured counts: nodes evaluated, fact reads, active subgraph in
+bits, chunks rewritten, time. The scales are the nominal ones from the brief, not measurements; the prototype's own searches
+explore about a hundred states, far below 10^9. For edits, L0 to L2 share one engine pass, so the order says what was
+needed to settle the edit. For repairs the tiers run one after another.
+
+The default ceiling is L3. Models are called only with `--max-order L4` or `L5`, or an explicit `--llm`, and that sends plan
+content to the configured endpoint. Tests use scripted replies and a local stub; **no real model has been tried**.
 
 ## Locality
 
-There is one chunk per objective subtree, plus `shared:core` and `shared:cross`. Each rule evaluation
-records the facts it read; that record is the reverse dependency index. An edit re-evaluates the readers
-of what changed, then their readers, until nothing changes. Only chunks with new content are written.
+Every evaluation records the facts it read, and that record is the reverse dependency index. Measured by `demo.py`
+(medians on one machine). "Dense" plans share teams, budgets and limits across 20 divisions whose work is chained.
 
-Measured by `demo.py` (double O3's target and move it to June; medians on one machine):
+| Plan | Edit | Nodes evaluated | Chunks | Incremental | Full |
+|---|---|---|---|---|---|
+| Seed | Objective target and date | 7 of 69 | 1 of 9 | 3.1 ms | 12 ms |
+| Seed | One action slips 7 weeks | 21 of 69 | 5 of 9 | 7.5 ms | 13 ms |
+| Seed | A team loses 20% | 11 of 69 | 2 of 9 | 3.6 ms | 12 ms |
+| Independent copies | Objective target and date | 7 of 1361 | 1 of 142 | 3.9 ms | 277 ms |
+| Independent copies | One action slips 7 weeks | 21 of 1361 | 5 of 142 | 10.1 ms | 293 ms |
+| Independent copies | A team loses 20% | 11 of 1361 | 2 of 142 | 5.7 ms | 309 ms |
+| Dense | Objective target and date | 10 of 1190 | 2 of 142 | 6.2 ms | 308 ms |
+| Dense | One action slips 7 weeks | 157 of 1190 | 12 of 142 | 94.7 ms | 338 ms |
+| Dense | A team loses 20% | 201 of 1190 | 31 of 142 | 101.3 ms | 333 ms |
 
-| Plan | Mode | Nodes evaluated | Chunks rewritten | Time |
-|---|---|---|---|---|
-| 69 nodes | incremental | 7 | 1 of 9 | 1.1 ms |
-| | full | 69 | 1 of 9 | 4.5 ms |
-| 681 nodes | incremental | 7 | 1 of 72 | 1.2 ms |
-| | full | 681 | 1 of 72 | 47 ms |
-| 2,721 nodes | incremental | 7 | 1 of 282 | 1.2 ms |
-| | full | 2,721 | 1 of 282 | 258 ms |
+On a dense plan an edit to shared work reaches much further, as it should. Rules as data cost speed: the seed objective
+edit took 1.1 ms with hardcoded Python rules.
 
-The larger plans are independent copies of the seed, which suits locality. A densely connected plan, or a
-widely shared resource, has a larger affected set. `tests/test_equivalence.py` applies random edit
-sequences in both modes and requires identical reports, chunk hashes and versions after every step.
+## What is checked
 
-## Optional LLM
-
-Set `HPU_LLM_MODEL`, and `HPU_LLM_BASE_URL` for anything other than a local Ollama
-(`HPU_LLM_API_KEY` if needed). Then use `hpu propose --llm` or `hpu change --nl "..." --llm`. This sends
-plan content to that endpoint. Verifier errors are fed back for up to three rounds. Tests use scripted
-replies and a local stub server; no real model has been tried.
+- Incremental equals full recompute, graded facts included, under random edits on sparse and dense plans.
+- While porting, the 21 JSON rules were compared with the Python rules they replaced on 2,930 random edits, with salience
+  set equal: identical findings, traces and suggestions.
+- Search leaves the store identical, down to chunk versions.
 
 ## Limits
 
-- Each CLI call loads the plan and rebuilds the index in memory, so it costs a full pass. The locality
-  figures cover the edit itself; a long-lived `HPU` object gets the full benefit.
-- The built-in language grammar covers target edits, deadline edits and removing an action, in English.
+- Each CLI call loads the plan and rebuilds the index, so it costs a full pass. A long-lived `HPU` object does not.
+- The edit grammar covers target edits, deadline edits and removing an action, in English.
 - Contributions add up linearly and are only as good as the estimates entered.
-- Template repairs are simple. "Accepted" means valid and not harmful, not that it is a good decision.
+- Repair plans are options to discuss. "Accepted" means valid and not harmful to the plan as modelled.
 - One writer at a time: a second process that saves over newer work is refused.
 
 ## Research grounding

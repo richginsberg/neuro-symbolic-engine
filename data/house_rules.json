@@ -1,0 +1,12 @@
+{
+ "note": "Example overlay: one new instruction, one switched off. Load it with: hpu heuristics --load data/house_rules.json",
+ "heuristics": [
+  {"id": "A-OWNER-OVERLAP", "kind": "evaluate", "target_type": "Action", "salience": 30, "certainty": 0.6,
+   "when": [{"let": {"who": "get(self, 'owner')"}}, "who and get(self, 'status') != 'done'",
+            {"each": "b", "in": "nodes('Action')"}, "b != self and get(b, 'owner') == who and get(b, 'status') != 'done'",
+            "get(b, 'start_date') <= get(self, 'due_date') and get(self, 'start_date') <= get(b, 'due_date')"],
+   "then": {"level": "warning", "message": "{who} is also running {b} at the same time", "degree": "0.5",
+            "suggest": "give {self} or {b} another owner"}},
+  {"id": "R-COMPRESS", "enabled": false, "note": "We do not shorten projects by adding people."}
+ ]
+}

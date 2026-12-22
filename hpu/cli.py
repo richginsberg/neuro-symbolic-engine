@@ -10,10 +10,14 @@ from pathlib import Path
 from .api import HPU
 from .compiler import CompileError, compile_json
 from .heuristics import LLMClient, LLMCompiler, LLMError, LLMProposer
-from .rules import RULES
+from .hif import render
+from .impact import telemetry_text
+from .ingest import dump, ingest
+from .router import Order
+from .rules import RULES, data_file
 from .store import StoreError
 
-SEED = Path(__file__).resolve().parent.parent / "data" / "seed_plan.json"
+SEED = data_file("seed_plan.json")
 
 
 def _pairs(items: list[str] | None, what: str = "field=value") -> dict[str, str]:
@@ -30,6 +34,8 @@ def build_parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--db", default=os.environ.get("HPU_DB", ".hpu/plan.db"), help="plan database")
     common.add_argument("--json", action="store_true", help="print JSON")
+    common.add_argument("--max-order", metavar="ORDER", help="most expensive reasoning allowed, L0 to L5 "
+                        "(default L3; only L4 and L5 call a model)")
     p = argparse.ArgumentParser(prog="hpu", description="Heuristic Processing Unit for business plans")
     sub = p.add_subparsers(dest="cmd", required=True)
     add = lambda name, help: sub.add_parser(name, help=help, parents=[common])
@@ -37,6 +43,13 @@ def build_parser() -> argparse.ArgumentParser:
     c = add("init", "create the database from a plan document")
     c.add_argument("--seed", default=str(SEED))
     c.add_argument("--quarantine", action="store_true", help="set bad elements aside instead of failing")
+    c = add("ingest", "compile a prose document into a plan, and show what was discarded")
+    c.add_argument("file")
+    c.add_argument("--out", metavar="PLAN.json", help="write the compiled plan as JSON")
+    c.add_argument("--save", action="store_true", help="create the plan database from it")
+    c.add_argument("--accept-loss", action="store_true", help="save even if the retention check fails")
+    c.add_argument("--llm", action="store_true", help="extract with the configured LLM instead of patterns")
+    c.add_argument("--all", action="store_true", help="list every discarded sentence")
     add("summary", "what is in the plan")
     add("status", "everything currently flagged")
     c = add("change", "edit one element, or describe the edit in words")
@@ -82,9 +95,25 @@ def build_parser() -> argparse.ArgumentParser:
     c = add("propose", "suggest repairs; nothing is applied without --apply-proposal")
     c.add_argument("--llm", action="store_true", help="use the configured LLM")
     c.add_argument("--apply-proposal", type=int, metavar="K", help="apply number K of the last list")
+    c = add("repair", "clear hard problems with the least reasoning that is enough; nothing is applied")
+    c.add_argument("--order", metavar="ORDER", help="run exactly this order, L1 to L5")
+    c.add_argument("--top", type=int, default=3, help="how many plans to show")
+    c.add_argument("--depth", type=int, default=3)
+    c.add_argument("--beam", type=int, default=8)
+    c.add_argument("--max-states", type=int, default=400)
+    c = add("ask", "query without editing")
+    c.add_argument("about", choices=("state", "why", "risk"))
+    c.add_argument("id", nargs="?")
+    c = add("heuristics", "show, load, disable or reset the executable heuristics")
+    c.add_argument("id", nargs="?")
+    c.add_argument("--kind", choices=("evaluate", "derive", "repair"))
+    c.add_argument("--load", metavar="FILE", help="lay heuristics from a JSON file over the current set")
+    c.add_argument("--disable", metavar="ID")
+    c.add_argument("--enable", metavar="ID")
+    c.add_argument("--reset", action="store_true", help="back to data/heuristics.json")
     add("rollback", "undo a change").add_argument("change_id")
     add("history", "list changes")
-    add("rules", "show the rule table")
+    add("rules", "show the default evaluate instructions")
     add("verify", "compare maintained findings with a full recompute")
     add("export", "write the plan as JSON").add_argument("file")
     return p
@@ -99,10 +128,20 @@ def _show_proposals(items) -> str:
         lines.append(f"\n{k}. {p.title}  [{p.source}; {'accepted' if v['ok'] else 'would be rejected'}]")
         lines.append(f"   {p.rationale}")
         lines.append(f"   resolves: {', '.join(v['resolves']) or 'nothing yet'}")
+        if p.assumes:
+            lines.append(f"   assumes: {p.assumes}")
         if v["makes_stale"]:
             lines.append(f"   side effects: {', '.join(v['makes_stale'])}")
         lines += [f"   verifier: {r}" for r in v["reasons"]]
     return "\n".join(lines)
+
+
+def _show_heuristics(rules, args, out) -> int:
+    chosen = [r for r in rules.values() if (not args.kind or r.kind == args.kind) and args.id in (None, r.id)]
+    if not chosen:
+        raise StoreError(f"no heuristic {args.id or args.kind!r}")
+    out([r.spec for r in chosen], "\n".join(render(r.spec) for r in chosen))
+    return 0
 
 
 def _summary(s: dict) -> str:
@@ -123,8 +162,8 @@ def run(args: argparse.Namespace) -> int:
         print(json.dumps(data, indent=2, ensure_ascii=False) if args.json else text)
 
     if args.cmd == "rules":
-        out([{"id": r.id, "applies_to": r.node_type, "rule": r.horn} for r in RULES.values()],
-            "\n".join(f"{r.id:16} {r.node_type:11} {r.horn}" for r in RULES.values()))
+        rules = [r for r in RULES.values() if r.kind == "evaluate"]
+        out([r.spec for r in rules], "\n".join(r.text for r in rules))
         return 0
     if args.cmd == "init":
         hpu = HPU.load(args.seed, quarantine=args.quarantine)
@@ -133,9 +172,24 @@ def run(args: argparse.Namespace) -> int:
         out({**s, "quarantined": hpu.store.quarantine}, f"Created {args.db}\n\n{_summary(s)}" + "".join(
             f"\nquarantined: {q['reason']}" for q in hpu.store.quarantine))
         return 0
+    if args.cmd == "ingest":
+        result = ingest(Path(args.file), LLMClient() if args.llm else None)
+        if args.save:
+            if not (result.report.retained or args.accept_loss):
+                raise StoreError("not saved: binding content would be lost\n" + result.report.to_text(0))
+            result.hpu().save(args.db)
+        if args.out:
+            dump(result, args.out)
+        out({**result.report.to_dict(), "document": result.document}, result.report.to_text(10**6 if args.all else 3)
+            + (f"\nCreated {args.db}" if args.save else ""))
+        return 0
+    if args.cmd == "heuristics" and not Path(args.db).exists() and not (args.load or args.disable or args.enable or args.reset):
+        return _show_heuristics(RULES, args, out)
     if not Path(args.db).exists():
         raise StoreError(f"no plan at {args.db}; run 'hpu init' first")
     hpu = HPU.load(args.db)
+    if args.max_order:
+        hpu.max_order = Order.parse(args.max_order)
 
     if args.cmd == "summary":
         out(s := hpu.summary(), _summary(s))
@@ -151,6 +205,20 @@ def run(args: argparse.Namespace) -> int:
     elif args.cmd == "export":
         hpu.save(Path(args.file).with_suffix(".json"))
         out({"file": args.file}, f"Wrote {Path(args.file).with_suffix('.json')}")
+    elif args.cmd == "repair":
+        report = hpu.repair(order=args.order, top=args.top, depth=args.depth, beam=args.beam, max_states=args.max_states)
+        hpu.save()
+        out(report.to_dict(), report.to_text() + ("\n\nNone applied; use: hpu propose --apply-proposal K" if report.plans else ""))
+    elif args.cmd == "ask":
+        r = hpu.ask(args.about, args.id)
+        out(r, json.dumps(r["answer"], indent=2, ensure_ascii=False) + "\n" + telemetry_text(r["telemetry"]))
+    elif args.cmd == "heuristics":
+        if not (args.load or args.disable or args.enable or args.reset):
+            return _show_heuristics(hpu.engine.rules, args, out)
+        report = hpu.reset_heuristics() if args.reset else hpu.load_heuristics(
+            args.load or {"id": args.disable or args.enable, "enabled": bool(args.enable)})
+        hpu.save()
+        out(report.to_dict(), report.to_text())
     elif args.cmd == "propose" and args.apply_proposal is None:
         items = hpu.propose(LLMProposer(LLMClient()) if args.llm else None)
         hpu.save()

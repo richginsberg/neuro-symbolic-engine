@@ -1,0 +1,151 @@
+"""Lossy compression: what is kept, what is dropped and why, and what is never dropped silently."""
+import json
+
+import pytest
+
+from hpu import HPU, ingest
+from hpu.cli import main
+from hpu.ingest import CATEGORIES, IngestError, pack, unpack
+from hpu.rules import data_file
+
+MEMO = data_file("strategy_memo.md")
+
+SHORT = """# Plan
+
+Date: March 1, 2026
+
+Our purpose is to make small clinics run on time.
+
+## Clinics
+
+We have 4 field engineers. The travel budget is $80K.
+We commit to increase active clinics from 40 to 90 by December 15.
+Travel spend must stay within $70,000.
+Project Harbour, a rollout to coastal clinics, is led by Ana Silva. It runs from March 9 through 2026-06-30, needs three field engineers, will spend $30K of the travel budget, and should add 50 to active clinics.
+Lovely weather this week.
+"""
+
+
+@pytest.fixture(scope="module")
+def memo():
+    return ingest(MEMO)
+
+
+def fields(result, node):
+    return next(n for n in result.document["nodes"] if n["id"] == node)
+
+
+def test_memo_compiles_to_a_healthy_plan(memo):
+    assert 1500 <= memo.report.words <= 2500
+    hpu = memo.hpu()  # goes through the ontology
+    counts = hpu.summary()["counts"]
+    assert not hpu.status().findings and hpu.verify()
+    assert (counts["Objective"], counts["Action"], counts["Resource"], counts["Constraint"], counts["Assumption"]) == (4, 11, 4, 3, 3)
+    o = next(x for x in hpu.summary()["objectives"] if x["metric"] == "enterprise_arr")
+    assert (o["target"], o["deadline"]) == (4_000_000, "2027-09-30")
+
+
+def test_compression_is_measured(memo):
+    r = memo.report
+    assert r.source_bytes == len(MEMO.read_bytes()) and r.ratio > 1.2
+    assert r.source_bytes > r.graph_bytes > r.packed_bytes and r.source_gzip_bytes > r.graph_gzip_bytes
+    assert r.nodes == len(memo.document["nodes"]) and r.edges == len(memo.document["edges"])
+    assert unpack(json.loads(json.dumps(pack(memo.document)))) == memo.document  # the row form loses nothing
+
+
+def test_every_sentence_is_accounted_for(memo):
+    r = memo.report
+    compiled = {n for where in r.provenance.values() for n in where}
+    dropped = [d.sentence for d in r.discards]
+    assert not compiled & set(dropped) and len(dropped) == len(set(dropped))
+    assert len(compiled) + len(dropped) + len(r.review) == r.sentences
+    assert set(r.by_category()) == set(CATEGORIES) and all(r.by_category().values()) and all(d.reason for d in r.discards)
+
+
+@pytest.mark.parametrize("fragment,category", [
+    ("capped marketing spend at $900K", "negative_value"), ("real enterprise ARR number is $6M", "negative_value"),
+    ("wrap up by March 31", "negative_value"), ("To restate the point", "zero_value"), ("There will be coffee", "zero_value"),
+    ("referrals are a bit underrated", "low_value")])
+def test_discard_categories(memo, fragment, category):
+    assert next(d for d in memo.report.discards if fragment in d.text).category == category
+
+
+def test_noise_does_not_reach_the_graph(memo):
+    text = json.dumps(memo.document)
+    assert "900000" not in text and "6000000" not in text and "llama" not in text
+
+
+def test_binding_content_survives(memo):
+    assert memo.report.retained and not memo.report.review and not memo.report.missing
+
+
+def test_other_wording(tmp_path):
+    r = ingest(SHORT)
+    assert r.report.retained, r.report.to_text()
+    a = fields(r, "A1")
+    assert (a["start_date"], a["due_date"], a["owner"]) == ("2026-03-09", "2026-06-30", "Ana Silva")
+    assert ["A1", "supports", "O1", {"contribution": 50}] in r.document["edges"] and ["A1", "consumes", "R1", {"amount": 3}] in r.document["edges"]
+    assert fields(r, "C1")["expression"] == "usage(R2) <= 70000"
+    assert [f["message"] for f in r.hpu().status().findings] == ["is not linked to a strategy"]  # it names none
+
+
+def test_unparsed_commitment_is_reported_not_dropped():
+    r = ingest(SHORT + "\nThe regional licence must be renewed by April 30, 2026.\n").report
+    assert not r.retained and "regional licence" in r.review[0].text and "FAILED" in r.to_text()
+
+
+def test_figure_that_did_not_compile_is_reported():
+    r = ingest(SHORT.replace("Travel spend must stay within $70,000.", "Travel spend must stay within $70,000 and $9,000 per trip.")).report
+    assert not r.retained and r.missing[0].startswith("9000 ")
+
+
+def test_revision_replaces_and_disagreement_is_left_for_review():
+    more = "\nThe board has moved the date: we commit to increase active clinics from 40 to 80 by November 30.\n"
+    r = ingest(SHORT + more)
+    assert fields(r, "O1")["target_value"] == 80 and r.report.retained
+    assert any("superseded" in d.reason for d in r.report.discards)
+    r = ingest(SHORT + "\nWe commit to increase active clinics from 40 to 120 by December 15.\n")
+    assert fields(r, "O1")["target_value"] == 90 and "120" in r.report.review[0].text
+
+
+def test_repeatable():
+    assert ingest(MEMO).report.to_dict() == ingest(MEMO).report.to_dict()
+
+
+def test_no_objective():
+    with pytest.raises(IngestError, match="no objective"):
+        ingest("Hello.\nAll is well.\n")
+
+
+class Scripted:
+    def __init__(self, *replies):
+        self.replies, self.prompts = list(replies), []
+
+    def complete(self, system, user):
+        self.prompts.append(user)
+        return self.replies.pop(0)
+
+
+TEXT = "Date: March 1, 2026\n\nWe commit to 90 clinics by 2026-12-15. Marketing must not exceed $5K. Nice day.\n"
+GRAPH = {"meta": {"as_of": "2026-03-01"}, "nodes": [{"id": "O1", "node": "Objective", "statement": "Clinics", "target_value": 90, "deadline": "2026-12-15"}],
+         "provenance": {"O1": [1]}, "discards": [{"sentence": 2, "category": "zero_value", "reason": "?"}, {"sentence": 3, "category": "zero_value", "reason": "weather"}]}
+
+
+def test_model_backend_is_validated_and_cannot_wave_away_commitments():
+    bad = {**GRAPH, "nodes": [{"id": "O1", "node": "Objective", "statement": "Clinics"}]}
+    client = Scripted("no idea", json.dumps(bad), json.dumps(GRAPH))
+    r = ingest(TEXT, client)
+    assert "no JSON" in client.prompts[1] and "target_value" in client.prompts[2]
+    assert r.report.backend == "llm" and [d.sentence for d in r.report.review] == [2]
+    with pytest.raises(IngestError, match="after 1 tries"):
+        ingest(TEXT, Scripted("no"), rounds=1)
+
+
+def test_cli_ingest(tmp_path, capsys):
+    db = str(tmp_path / "p.db")
+    assert main(["ingest", str(MEMO), "--save", "--db", db, "--out", str(tmp_path / "p.json")]) == 0
+    assert "Retention check: every" in capsys.readouterr().out
+    assert HPU.load(db).store.to_document() == HPU.load(tmp_path / "p.json").store.to_document()
+    (tmp_path / "bad.md").write_text(SHORT + "\nThe regional licence must be renewed by April 30, 2026.\n")
+    assert main(["ingest", str(tmp_path / "bad.md"), "--save", "--db", str(tmp_path / "q.db")]) == 2
+    assert "would be lost" in capsys.readouterr().err and not (tmp_path / "q.db").exists()

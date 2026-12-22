@@ -6,12 +6,15 @@ import json
 import time
 from dataclasses import asdict
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from . import compiler
 from .heuristics import (Context, HeuristicProposer, LLMCompiler, Proposal, TemplateProposer,
                          Verdict, detach, suggest)
-from .impact import Engine, ImpactReport, build_findings, problem_keys
+from .impact import Engine, ImpactReport, build_findings, problem_keys, rank_risks
+from .router import Order, RepairReport, Router, classify, subgraph_bits, telemetry
+from .rules import RULES, Reader, overlay, read_heuristics
+from .search import check_weights
 from .store import Change, Op, Store, StoreError, natural
 
 
@@ -24,13 +27,22 @@ class Rejected(ValueError):
 
 
 class HPU:
-    """mode='incremental' re-evaluates only affected nodes; mode='full' is the baseline."""
+    """mode='incremental' re-evaluates only affected nodes; mode='full' is the baseline.
 
-    def __init__(self, store: Store | None = None, mode: str = "incremental"):
+    `heuristics` lays extra or patched instructions over the default set. `max_order` is the most
+    expensive reasoning allowed; the default stops short of any model."""
+
+    def __init__(self, store: Store | None = None, mode: str = "incremental",
+                 heuristics: Any = None, max_order: Order | str = Order.L3_SEARCH):
         if mode not in ("incremental", "full"):
             raise ValueError(f"unknown mode {mode!r}")
         self.store = store or Store()
-        self.engine = Engine(self.store)
+        custom = read_heuristics(heuristics or [])
+        self.custom: list[dict[str, Any]] = custom["heuristics"]  # records laid over the defaults
+        self.custom_utility: dict[str, Any] = custom["utility"]
+        self.utility = check_weights(self.custom_utility)
+        self.max_order = Order.parse(max_order)
+        self.engine = Engine(self.store, overlay(RULES, self.custom) if self.custom else RULES)
         self.mode = mode
         self.db: Path | None = None
         self.proposals: list[Proposal] = []
@@ -40,15 +52,17 @@ class HPU:
 
     # ---- load and save --------------------------------------------------------------------
     @classmethod
-    def load(cls, path: str | Path, mode: str = "incremental", quarantine: bool = False) -> "HPU":
-        """Load .json, .yaml/.yml, or an HPU SQLite database (any other suffix)."""
+    def load(cls, path: str | Path, mode: str = "incremental", quarantine: bool = False,
+             **options) -> "HPU":
+        """Load .json, .yaml/.yml, or an HPU SQLite database (any other suffix). Options are those of
+        the constructor; a database brings the heuristics saved with it unless others are given."""
         path, store = Path(path), Store()
         if not path.exists():
             raise StoreError(f"{path} does not exist")
         if path.suffix in (".json", ".yaml", ".yml"):
-            return cls.from_document(_read(path), mode, quarantine)
+            return cls.from_document(_read(path), mode, quarantine, **options)
         kv = store.load_db(path)
-        hpu = cls(store, mode)
+        hpu = cls(store, mode, **{"heuristics": kv.get("heuristics"), **options})
         hpu.db = path
         saved = kv.get("proposals") or {"head": -1, "items": []}
         hpu.proposals = [Proposal(**p) for p in saved["items"]]
@@ -57,10 +71,10 @@ class HPU:
 
     @classmethod
     def from_document(cls, doc: dict[str, Any], mode: str = "incremental",
-                      quarantine: bool = False) -> "HPU":
+                      quarantine: bool = False, **options) -> "HPU":
         store = Store()
         store.load_document(doc, quarantine)
-        return cls(store, mode)
+        return cls(store, mode, **options)
 
     def save(self, path: str | Path | None = None) -> list[str]:
         """Save to a JSON file, or to SQLite writing only changed chunks. Returns chunks written."""
@@ -75,7 +89,8 @@ class HPU:
                 raise StoreError(f"{path} already exists")
             self.store.unsaved = set(self.store.hashes)
             self.store._saved_head = 0
-        extra = {"proposals": {"head": self._proposals_head, "items": [asdict(p) for p in self.proposals]}}
+        extra = {"proposals": {"head": self._proposals_head, "items": [asdict(p) for p in self.proposals]},
+                 "heuristics": {"heuristics": self.custom, "utility": self.custom_utility}}
         written = self.store.save_db(path, extra)
         self.db = path
         return written
@@ -99,6 +114,11 @@ class HPU:
             store.revert(delta["before"])
             self.engine.run(full=True)
             raise
+        return self._finish(change, delta, kind, started, reverts, result)
+
+    def _finish(self, change: Change, delta: dict, kind: str, started: float, reverts: str | None,
+                result: dict[str, Any]) -> ImpactReport:
+        store, full = self.store, self.mode == "full"
         after = {n: store.derived.get(n, []) for n in result["before"]}
         dirty = set(delta["chunks"]) | {store.node(n)["chunk"] for n in after if n in store}
         rewritten = store.seal(store.members if full else dirty)
@@ -114,22 +134,31 @@ class HPU:
                     "nodes_written": len(delta["after"]["nodes"]),
                     "nodes_evaluated": len(result["evaluated"]), "rule_passes": result["runs"],
                     "nodes_total": store.g.number_of_nodes(), "elapsed_ms": elapsed}
+        fresh = [f for n in sorted(after, key=natural) for f in after[n] if f"{n}:{f['level']}" in now - was]
+        order, path, unresolved = classify(fresh, self.max_order)
+        facts = telemetry(order, path, bits=subgraph_bits(self, result["evaluated"]), chunks=len(rewritten),
+                          nodes=len(result["evaluated"]), fact_reads=result["fact_reads"], elapsed_ms=elapsed,
+                          unresolved=unresolved)
         return self._report(entry["id"], change, sorted(now - was, key=_label_key),
-                            sorted(was - now, key=_label_key), locality)
+                            sorted(was - now, key=_label_key), locality, facts)
 
     def _report(self, change_id: str, change: Change, new: list[str], resolved: list[str],
-                locality: dict | None = None) -> ImpactReport:
+                locality: dict | None = None, telemetry_: dict | None = None) -> ImpactReport:
         findings = build_findings(self.store, self.store.derived)
         names = {n: compiler.title(self.store, n) for n in self.store.derived}
         return ImpactReport(change_id, change.summary, [str(o) for o in change.ops], change.notes,
-                            findings, new, resolved, names, suggest(findings), locality or {})
+                            findings, new, resolved, names, suggest(findings), locality or {},
+                            rank_risks(self.store, self.engine.facts) if self.max_order >= Order.L2_GRADED else [],
+                            telemetry_ or {})
 
     def status(self) -> ImpactReport:
         """Everything flagged right now, without making a change."""
-        return self._report("(current state)", Change("no change", []), [], [])
+        return self._report("(current state)", Change("no change", []), [], [], None,
+                            telemetry(Order.L0_BOOLEAN, [], bits=subgraph_bits(self, self.store.derived)))
 
-    def preview(self, change: Change) -> Verdict:
-        """Critic: what would this change do? Executes it, looks, and undoes it."""
+    def preview(self, change: Change, probe: Callable[[dict, Verdict], None] | None = None) -> Verdict:
+        """Critic: what would this change do? Executes it, looks, and undoes it. `probe(delta, verdict)`
+        runs while the change is in place; it may read anything and must change nothing."""
         was = problem_keys(self.store.derived)
         try:
             delta = self.store.execute(change.ops)
@@ -143,12 +172,15 @@ class HPU:
             reasons = [f"{n} becomes {level}: "
                        + next(f["message"] for f in self.store.derived[n] if f["level"] == level)
                        for n, level in fresh]
+            gone = sorted(was - now, key=lambda k: natural(k[0]))
+            verdict = Verdict(not fresh, reasons, [f"{n}:{lv}" for n, lv in gone],
+                              [f"{n}:{lv}" for n, lv in fresh], [f"{n}:{lv}" for n, lv in stale])
+            if probe:
+                probe(delta, verdict)
         finally:
             undo = self.store.revert(delta["before"])
             self.engine.run(undo["keys"])
-        gone = sorted(was - now, key=lambda k: natural(k[0]))
-        return Verdict(not fresh, reasons, [f"{n}:{lv}" for n, lv in gone], [f"{n}:{lv}" for n, lv in fresh],
-                       [f"{n}:{lv}" for n, lv in stale])
+        return verdict
 
     # ---- typed edits --------------------------------------------------------------------------------
     def edit(self, element: str, **changes) -> ImpactReport:
@@ -192,12 +224,30 @@ class HPU:
         return self.apply(Change(f"as of {as_of}", [Op("set_meta", "as_of", values={"value": as_of})]))
 
     def tell(self, text: str, llm: LLMCompiler | None = None) -> ImpactReport:
-        """Natural-language edit, compiled by the built-in grammar or by an LLM."""
+        """Natural-language edit: the built-in grammar, or the given LLM. If the grammar fails and
+        `max_order` allows a model, the router tries the configured ones."""
+        if llm is not None:
+            return self.apply(self.compile_text(text, llm))
+        change, path = Router(self).compile(text)
+        report = self.apply(change)
+        if path:  # a model did the parsing, so that is the most reasoning this request used
+            report.telemetry.update(telemetry(Order[path[-1]["to"]], path + report.telemetry["escalations"], **{
+                k: report.telemetry[t] for k, t in (("bits", "representation_bits"), ("chunks", "chunks_rewritten"), ("nodes", "nodes_evaluated"),
+                                                    ("fact_reads", "fact_reads"), ("elapsed_ms", "elapsed_ms"), ("unresolved", "unresolved"))}))
+        return report
+
+    def compile_text(self, text: str, llm: LLMCompiler | None = None) -> Change:
+        """Compile a sentence without applying it."""
         if llm is None:
-            return self.apply(compiler.compile_nl(self.store, text))
+            return compiler.compile_nl(self.store, text)
         elements = {n: {"type": self.store.node(n)["type"], **self.store.node(n)["fields"]}
                     for n in self.store.ids()}
-        return self.apply(llm.compile(text, detach(elements), self.preview))
+        return llm.compile(text, detach(elements), self.preview)
+
+    @staticmethod
+    def typed(change: Any) -> Change:
+        """Serialized change back to a checked one."""
+        return compiler.compile_json(change)
 
     # ---- history ------------------------------------------------------------------------------------------
     def history(self) -> list[dict[str, Any]]:
@@ -214,6 +264,8 @@ class HPU:
         entry = next((e for e in self.store.log if e["id"].lower() == change_id.lower()), None)
         if entry is None:
             raise StoreError(f"no change {change_id!r} in the history")
+        if entry["kind"] == "heuristics":
+            raise StoreError(f"{entry['id']} changed the heuristics, not the plan; use reset_heuristics or load the old record")
         after, store = entry["after"], self.store
         moved = [n for n, d in after["nodes"].items()
                  if (dict(store.g.nodes[n]) if n in store else None) != d]
@@ -224,6 +276,9 @@ class HPU:
         delta = store.revert(entry["before"], strict=True)
         return self._commit(Change(f"roll back {entry['id']} ({entry['summary']})", []), delta,
                             "rollback", started, reverts=entry["id"])
+
+    def reader(self) -> Reader:
+        return Reader(self.store, self.store.derived, self.engine.facts)
 
     # ---- heuristics ----------------------------------------------------------------------------------------
     def context(self) -> Context:
@@ -245,13 +300,50 @@ class HPU:
         ordered = sorted(edges, key=lambda e: (natural(e[0]), e[1], natural(e[2])))
         return Context(detach(self.status().semantic()), detach(nodes),
                        [(u, k, v, detach(edges[(u, k, v)])) for u, k, v in ordered],
-                       self.store.next_id, self.preview, self.store.meta.get("as_of"))
+                       self.store.next_id, self.preview, self.store.meta.get("as_of"),
+                       self.reader(), self.engine.rules)
 
     def propose(self, proposer: HeuristicProposer | None = None) -> list[Proposal]:
         """Ask a proposer for repairs. Nothing is applied."""
         self.proposals = (proposer or TemplateProposer()).propose(self.context())
         self._proposals_head = len(self.store.log)
         return self.proposals
+
+    def repair(self, clients: dict[Order, Any] | None = None, **options) -> RepairReport:
+        """Clear the hard problems with the lowest sufficient reasoning. Nothing is applied: the plans
+        become the current proposals. Options: order, max_order, focus, top, weights, depth, beam, max_states."""
+        report = Router(self, clients).repair(**options)
+        self.proposals, self._proposals_head = report.proposals, len(self.store.log)
+        return report
+
+    def ask(self, about: str = "state", node: str | None = None, **options) -> dict[str, Any]:
+        """Query without editing: 'state', 'why' or 'risk', for one element or for everything flagged."""
+        return Router(self).ask(about, node, **options)
+
+    def load_heuristics(self, source: Any) -> ImpactReport:
+        """Lay heuristics (file, document, list or one record) over the current set and re-evaluate.
+        A known id is patched, a new id is added. If anything fails, the old set stays."""
+        doc = read_heuristics(source)
+        return self._install(self.custom + doc["heuristics"], check_merge(self.custom_utility, doc["utility"]),
+                             "heuristics: " + (", ".join(str(r.get("id")) for r in doc["heuristics"] if isinstance(r, dict)) or "utility"))
+
+    def reset_heuristics(self) -> ImpactReport:
+        return self._install([], {}, "heuristics: back to the defaults")
+
+    def _install(self, records: list[dict], weights: dict, summary: str) -> ImpactReport:
+        started, old = time.perf_counter(), self.engine.rules
+        utility, rules = check_weights(weights), overlay(RULES, records) if records else RULES
+        self.engine.rules = rules
+        try:
+            result = self.engine.run(full=True)
+        except Exception:
+            self.engine.rules = old
+            self.engine.run(full=True)
+            raise
+        self.custom, self.custom_utility, self.utility = detach(records), detach(weights), utility
+        empty = {"nodes": {}, "edges": {}, "meta": {}}
+        return self._finish(Change(summary, []), {"before": empty, "after": empty, "keys": set(), "chunks": set(self.store.members)},
+                            "heuristics", started, None, result)
 
     def apply_proposal(self, k: int) -> ImpactReport:
         """Apply proposal number k (from 1) if the verifier still accepts it."""
@@ -285,10 +377,16 @@ class HPU:
                 "objectives": objectives, "flagged": len(s.derived)}
 
     def verify(self) -> bool:
-        """Do the maintained findings equal a from-scratch recompute?"""
-        maintained = detach(self.store.derived)
+        """Do the maintained findings and graded facts equal a from-scratch recompute?"""
+        maintained = detach(self.store.derived), detach(self.engine.facts)
         self.engine.run(full=True)
-        return maintained == self.store.derived
+        return maintained == (self.store.derived, self.engine.facts)
+
+
+def check_merge(old: dict[str, Any], new: dict[str, Any]) -> dict[str, Any]:
+    """Custom utility weights with newer ones laid over them."""
+    check_weights(new)
+    return {**old, **new, **({"unresolved": {**old.get("unresolved", {}), **new["unresolved"]}} if "unresolved" in new else {})}
 
 
 def problem_levels(findings: dict[str, list[dict]]) -> set[str]:

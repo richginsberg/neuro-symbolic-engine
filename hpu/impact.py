@@ -1,24 +1,31 @@
-"""Impact engine: incremental forward chaining to a fixpoint, and the ImpactReport."""
+"""Impact engine: incremental forward chaining to a fixpoint, and the ImpactReport.
+
+Two derived tables are kept at the same fixpoint: findings (`store.derived`, saved with the chunks)
+and facts (`engine.facts`: graded scores, rebuilt on load).
+"""
 from __future__ import annotations
 
 import heapq
 from dataclasses import dataclass, field
 from typing import Any, Iterable
 
-from .rules import HARD, RANK, Reader, evaluate
+from .rules import HARD, RANK, RULES, Reader, Rule, evaluate
 from .store import Store, natural
 
 COMMITMENTS = ("Action", "Plan")
 
 
 class Engine:
-    """Keeps `store.derived` equal to the fixpoint of the rules.
+    """Keeps `store.derived` and `facts` equal to the fixpoint of the rules.
 
     `readers` is the reverse dependency index: fact key -> nodes whose last evaluation read it.
     """
 
-    def __init__(self, store: Store):
+    def __init__(self, store: Store, rules: dict[str, Rule] | None = None):
         self.store = store
+        self.rules = RULES if rules is None else rules
+        self.facts: dict[str, dict[str, dict]] = {}
+        self.total_evaluated = self.total_reads = 0  # running totals, for telemetry
         self.readers: dict[tuple, set[str]] = {}
         self.reads: dict[str, set[tuple]] = {}
 
@@ -44,12 +51,13 @@ class Engine:
         if full:
             before = {n: f for n, f in derived.items()}
             derived.clear()
+            self.facts.clear()
             self.readers.clear()
             self.reads.clear()
         queue: list[tuple] = []
         queued: set[str] = set()
         evaluated: set[str] = set()
-        runs = 0
+        runs = fact_reads = 0
 
         def push(n: str) -> None:
             if n not in queued:
@@ -70,14 +78,22 @@ class Engine:
             n = heapq.heappop(queue)[2]
             queued.discard(n)
             if n in g:
-                reader = Reader(self.store, derived)
-                result = evaluate(reader, n, g.nodes[n]["type"])
+                reader = Reader(self.store, derived, self.facts, n)
+                result, facts = evaluate(reader, n, g.nodes[n]["type"], self.rules)
                 self._record(n, reader.reads)
+                fact_reads += len(reader.reads)
                 evaluated.add(n)
                 runs += 1
             else:
-                result = []
+                result, facts = [], {}
                 self._record(n, set())
+            if facts != self.facts.get(n, {}):
+                if facts:
+                    self.facts[n] = facts
+                else:
+                    self.facts.pop(n, None)
+                for reader_id in self.readers.get(("x", n), ()):
+                    push(reader_id)
             old = derived.get(n, [])
             if result != old:
                 if not full:
@@ -88,10 +104,12 @@ class Engine:
                     derived.pop(n, None)
                 for reader_id in self.readers.get(("d", n), ()):
                     push(reader_id)
+        self.total_evaluated += runs
+        self.total_reads += fact_reads
         # Keep only real differences, so both modes return the same thing.
         touched = set(before) | (set(derived) if full else set())
         before = {n: before.get(n, []) for n in touched if before.get(n, []) != derived.get(n, [])}
-        return {"evaluated": evaluated, "runs": runs, "before": before}
+        return {"evaluated": evaluated, "runs": runs, "before": before, "fact_reads": fact_reads}
 
 
 def problem_keys(findings: dict[str, list[dict]]) -> set[tuple[str, str]]:
@@ -112,6 +130,8 @@ class ImpactReport:
     names: dict[str, str]
     suggestions: list[str] = field(default_factory=list)
     locality: dict[str, Any] = field(default_factory=dict)
+    risks: list[dict] = field(default_factory=list)      # graded: objectives, most exposed first
+    telemetry: dict[str, Any] = field(default_factory=dict)
 
     def _pick(self, *levels: str, types: tuple[str, ...] = ()) -> list[dict]:
         return [f for f in self.findings if f["level"] in levels
@@ -151,10 +171,11 @@ class ImpactReport:
                 "notes": self.notes, "invalid": self.invalid, "stale": self.stale,
                 "uncovered": self.uncovered, "constraint_violations": self.violations,
                 "conflicts": self.conflicts, "orphaned": self.orphans, "warnings": self.warnings,
-                "new": self.new, "resolved": self.resolved, "suggestions": self.suggestions}
+                "new": self.new, "resolved": self.resolved, "suggestions": self.suggestions,
+                "risks": self.risks}
 
     def to_dict(self) -> dict[str, Any]:
-        return {**self.semantic(), "locality": self.locality}
+        return {**self.semantic(), "locality": self.locality, "telemetry": self.telemetry}
 
     def to_text(self, max_trace: int = 6) -> str:
         lines = [f"Impact report {self.change_id}: {self.summary}"]
@@ -175,7 +196,7 @@ class ImpactReport:
                 mark = "NEW " if f"{node}:{fs[0]['level']}" in fresh else ""
                 lines.append(f"  {mark}{node} {self.names.get(node, '')}".rstrip())
                 for f in fs:
-                    lines.append(f"    - {f['message']} [{f['rule']}]")
+                    lines.append(f"    - {f['message']} [{f['rule']}{_grade(f)}]")
                     for rule, where, text in f["trace"][1:max_trace]:
                         lines.append(f"        because {where}: {text} [{rule}]")
                     if len(f["trace"]) > max_trace:
@@ -191,6 +212,11 @@ class ImpactReport:
             lines.append(f"\nResolved: {', '.join(self.resolved)}")
         if not self.findings:
             lines.append("\nNo problems: every objective is covered and every commitment is valid.")
+        if self.risks and self.findings:
+            lines.append("\nObjectives most at risk (graded)")
+            for r in self.risks[:5]:
+                cover = f", expected coverage {r['coverage']:.0%}" if r["coverage"] is not None else ""
+                lines.append(f"  {r['id']} risk {r['risk']:.2f}, priority {r['priority']}{cover}: {r['because'][0]}")
         if self.suggestions:
             lines.append("\nSuggested next actions")
             lines += [f"  * {s}" for s in self.suggestions]
@@ -200,7 +226,37 @@ class ImpactReport:
                 f"rewritten {loc['chunk_ids']}, {loc['nodes_written']} authored nodes written, "
                 f"{loc['nodes_evaluated']} of {loc['nodes_total']} nodes re-evaluated, "
                 f"{loc['elapsed_ms']:.2f} ms")
+        if self.telemetry:
+            lines.append(telemetry_text(self.telemetry))
         return "\n".join(lines)
+
+
+def _grade(f: dict) -> str:
+    out = f", certainty {f['confidence']:.2f}" if f["confidence"] < 1 else ""
+    return out + (f", degree {f['degree']:.2f}" if f["degree"] < 1 else "")
+
+
+def telemetry_text(t: dict[str, Any]) -> str:
+    lines = [f"Reasoning order: {t['order_used']} (nominal {t['estimated_compute_order']}); "
+             f"{t['nodes_evaluated']} nodes evaluated, {t['fact_reads']} fact reads, active subgraph "
+             f"{t['representation_bits']:,} bits, {t['chunks_rewritten']} chunks rewritten, {t['elapsed_ms']:.2f} ms"]
+    lines += [f"  escalated {e['from']} -> {e['to']}: {e['why']}" for e in t["escalations"]]
+    if t.get("unresolved"):
+        lines.append(f"  stopped: {t['unresolved']}")
+    return "\n".join(lines)
+
+
+def rank_risks(store: Store, facts: dict[str, dict]) -> list[dict]:
+    """Objectives with any risk, by exposure (risk weighted by priority), then id."""
+    out = []
+    for o in store.ids("Objective"):
+        f = facts.get(o, {})
+        if "risk" in f:
+            out.append({"id": o, "risk": f["risk"]["value"], "exposure": f["exposure"]["value"] if "exposure" in f else None,
+                        "coverage": f["coverage"]["value"] if "coverage" in f else None,
+                        "priority": store.node(o)["fields"]["priority"],
+                        "because": [i["because"] for i in sorted(f["risk"]["from"], key=lambda i: -i["value"])]})
+    return sorted(out, key=lambda r: (-(r["exposure"] or 0), natural(r["id"])))
 
 
 def build_findings(store: Store, nodes: Iterable[str]) -> list[dict]:

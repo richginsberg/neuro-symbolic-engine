@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "hpu"
 version = "0.1.0"
-description = "Heuristic Processing Unit: a deterministic target machine for business plans"
+description = "Heuristic Processing Unit: compressed, structured reasoning over business plans"
 requires-python = ">=3.10"
 dependencies = ["networkx>=3.0"]
 
@@ -17,7 +17,11 @@ test = ["pytest>=7", "pyyaml"]
 hpu = "hpu.cli:main"
 
 [tool.setuptools]
-packages = ["hpu"]
+packages = ["hpu", "hpu.data"]
+package-dir = {"hpu.data" = "data"}
+
+[tool.setuptools.package-data]
+"hpu.data" = ["*.json", "*.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

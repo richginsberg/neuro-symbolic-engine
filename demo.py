@@ -1,4 +1,4 @@
-"""End-to-end demo: load, summarize, edit, analyse, add, propose, roll back, measure locality."""
+"""End to end: compress a memo, edit the plan, trade off repairs, hot-load a heuristic, measure locality."""
 from __future__ import annotations
 
 import json
@@ -6,88 +6,101 @@ import statistics
 import tempfile
 from pathlib import Path
 
-from hpu import HPU
-from hpu.scale import replicate
+from hpu import HPU, ingest
+from hpu.impact import telemetry_text
+from hpu.scale import dense, replicate
 
-SEED = Path(__file__).parent / "data" / "seed_plan.json"
+DATA = Path(__file__).parent / "data"
 
 
 def banner(text: str) -> None:
-    print(f"\n{'=' * 88}\n{text}\n{'=' * 88}")
+    print(f"\n{'=' * 100}\n{text}\n{'=' * 100}")
 
 
-def measure(doc: dict, objective: str, repeats: int) -> dict[str, dict]:
-    """Same edit in both modes. The median is over repeated edit and rollback pairs."""
-    results, reports = {}, {}
-    for mode in ("incremental", "full"):
-        hpu = HPU.from_document(doc, mode=mode)
-        times = []
-        for _ in range(repeats):
-            report = hpu.edit_objective(objective, target_value="2x", deadline="2027-06-30")
-            times.append(report.locality["elapsed_ms"])
-            reports.setdefault(mode, report.semantic())
-            hpu.rollback(report.change_id)
-        results[mode] = {**report.locality, "elapsed_ms": statistics.median(times)}
-    assert reports["incremental"] == reports["full"], "incremental and full reports differ"
-    return results
+EDITS = {
+    "objective target and date": lambda h, o: h.edit_objective(f"O3{o}", target_value="2x", deadline="2027-06-30"),
+    "one action slips 7 weeks": lambda h, o: h.edit(f"A1{o}", due_date="2027-04-30"),
+    "a team loses 20%": lambda h, o: h.set_resource(f"R2{o}", capacity="0.8x"),
+}
+
+
+def measure(doc: dict, suffix: str, repeats: int) -> list[tuple]:
+    """Each edit in both modes on the same plan. Medians over edit and rollback pairs."""
+    plans = {mode: HPU.from_document(doc, mode=mode) for mode in ("incremental", "full")}
+    rows = []
+    for name, edit in EDITS.items():
+        seen, times = {}, {}
+        for mode, hpu in plans.items():
+            runs = []
+            for _ in range(repeats if mode == "incremental" else max(1, repeats // 3)):
+                report = edit(hpu, suffix)
+                runs.append(report.locality["elapsed_ms"])
+                hpu.rollback(report.change_id)
+            seen[mode], times[mode] = (report.findings, report.risks), statistics.median(runs)
+            if mode == "incremental":
+                where = report.locality
+        assert seen["incremental"] == seen["full"], "incremental and full results differ"
+        rows.append((name, where, times))
+    return rows
 
 
 def main() -> None:
-    banner("1. Load and summarize")
-    hpu = HPU.load(SEED)
-    s = hpu.summary()
-    print(f"Intent: {s['intent'][0]}")
-    print(", ".join(f"{n} {t}" for t, n in s["counts"].items()), f"and {s['edges']} edges in {len(s['chunks'])} chunks")
-    for o in s["objectives"]:
-        print(f"  {o['id']} {'covered' if o['covered'] else 'UNCOVERED'}: {o['statement']} by {o['deadline']}")
-    assert not hpu.status().findings, "the seed plan should be healthy"
+    banner("1. Compression: a 1,600-word memo becomes a typed plan, and a log of what was thrown away")
+    result = ingest(DATA / "strategy_memo.md")
+    print(result.report.to_text(examples=2))
+    assert result.report.retained and result.report.ratio > 1
+    hpu = result.hpu()
+    assert not hpu.status().findings, "the compiled plan should start healthy"
+
+    banner("2. An edit: enterprise ARR to $4.4M, a month sooner")
+    report = hpu.edit_objective("O2", target_value="4.4M", deadline="2027-08-31")
+    print(report.to_text())
+    assert report.telemetry["order_used"] == "L2_GRADED"
+
+    banner("3. Repair: no single step is enough, so the router escalates to search")
+    before = hpu.store.to_document(), dict(hpu.store.hashes)
+    fix = hpu.repair()
+    print(fix.to_text())
+    assert before == (hpu.store.to_document(), hpu.store.hashes), "search must not change the plan"
+    assert fix.telemetry["order_used"] == "L3_SEARCH" and fix.resolved
+    assert not fix.plans[0].concedes and fix.plans[0].utility > (fix.best_goal_loosening or 0)
+
+    banner("4. Hot-load heuristics: data/house_rules.json adds one rule and switches one repair off")
+    print((DATA / "house_rules.json").read_text())
+    house = hpu.load_heuristics(DATA / "house_rules.json")
+    print("New findings:", *(f"{f['subject']}: {f['message']} [{f['rule']}]" for f in house.warnings), sep="\n  ")
+    again = hpu.repair()
+    print(f"\nRepairing the same problem without R-COMPRESS: {again.telemetry['order_used']}, "
+          f"{'not solved' if not again.resolved else 'solved, but only by giving up part of the goal' if again.plans[0].concedes else 'solved'}")
+    for p in again.plans[:1]:
+        print(f"  best plan (utility {p.utility:.1f}): {p.title}")
+    if again.telemetry["unresolved"]:
+        print(f"  {again.telemetry['unresolved']}")
+    assert house.warnings and all("R-COMPRESS" not in p.heuristics for p in again.plans)
+    hpu.reset_heuristics()
+
+    banner("5. Apply the best plan, then roll everything back")
+    hpu.repair()
+    done = hpu.apply_proposal(1)
+    print(f"{done.change_id}: {done.summary}\n  resolved: {', '.join(done.resolved)}\n  hard problems left: "
+          f"{len(done.uncovered + done.invalid + done.conflicts)}")
+    print(telemetry_text(done.telemetry))
+    hpu.rollback(done.change_id)
+    hpu.rollback(report.change_id)
+    assert not hpu.status().findings and hpu.store.to_document() == result.hpu().store.to_document()
     with tempfile.TemporaryDirectory() as tmp:
-        print(f"First save writes {len(hpu.save(Path(tmp) / 'plan.db'))} chunks")
-        start = dict(hpu.store.hashes)
+        hpu.save(Path(tmp) / "plan.db")
+        assert HPU.load(Path(tmp) / "plan.db").store.hashes == hpu.store.hashes
+    print("Back to the compiled memo. Audit trail:", ", ".join(f"{e['id']} {e['kind']}" for e in hpu.history()))
 
-        banner("2. Edit one objective, in words: 'Double the Q3 enterprise revenue target and move it up to June'")
-        report = hpu.tell("Double the Q3 enterprise revenue target and move it up to June")
-        print(report.to_text())
-        first = report.change_id
-        written = hpu.save()
-        print(f"Saved: {len(written)} chunk(s) written to SQLite: {written}")
-        assert written == hpu.chunks_rewritten() and len(written) < len(start)
-        assert report.locality["nodes_evaluated"] < report.locality["nodes_total"]
-
-        banner("3. Heuristic layer: candidate repairs, each checked by the deterministic core")
-        for k, p in enumerate(hpu.propose(), 1):
-            v = p.verdict
-            print(f"{k}. {p.title}\n   verifier: {'accepted' if v['ok'] else 'rejected'}; "
-                  f"resolves {', '.join(v['resolves']) or 'nothing'}")
-
-        banner("4. Add a new objective: it is uncovered at once")
-        report = hpu.add_objective("Launch in EU", metric="arr", target="1.5M", deadline="2027-12-31")
-        print(report.to_text())
-        assert "O8" in [f["subject"] for f in report.uncovered]
-        second = report.change_id
-
-        banner("5. Remove an action: consequences run down the dependency chain")
-        report = hpu.remove_action("A12")
-        print(report.to_text())
-        third = report.change_id
-
-        banner("6. Roll everything back")
-        for change_id in (third, second, first):
-            r = hpu.rollback(change_id)
-            print(f"{r.change_id}: {r.summary}; resolved {len(r.resolved)} problems")
-        assert hpu.store.hashes == start, "rollback must restore every chunk exactly"
-        print("Every chunk hash matches the starting plan.")
-        hpu.save()
-        print("Audit trail:", ", ".join(f"{e['id']} {e['kind']}" for e in hpu.history()))
-
-    banner("7. Locality: incremental vs. full recompute (same edit, identical reports)")
-    doc = json.loads(SEED.read_text())
-    print(f"{'plan':>12} {'mode':>12} {'nodes evaluated':>18} {'chunks rewritten':>18} {'median ms':>10}")
-    for copies, repeats in ((1, 50), (10, 15), (40, 5)):
-        rows = measure(doc if copies == 1 else replicate(doc, copies), "O3" if copies == 1 else "O3.0", repeats)
-        for mode, r in rows.items():
-            print(f"{r['nodes_total']:>6} nodes {mode:>12} {r['nodes_evaluated']:>9} of {r['nodes_total']:<5}"
-                  f" {r['chunks_rewritten']:>9} of {r['chunks_total']:<5} {r['elapsed_ms']:>10.2f}")
+    banner("6. Locality, on independent copies and on a densely connected plan (identical results in both modes)")
+    seed = json.loads((DATA / "seed_plan.json").read_text())
+    print(f"{'plan':32}{'edit':28}{'nodes evaluated':>17}{'chunks':>12}{'incremental':>13}{'full':>10}")
+    for label, doc, suffix, repeats in (("seed", seed, "", 15), ("independent copies", replicate(seed, 20), ".0", 6),
+                                        ("shared resources, chained work", dense(seed, 20), ".0", 6)):
+        for name, loc, ms in measure(doc, suffix, repeats):
+            print(f"{label:32}{name:28}{loc['nodes_evaluated']:>8} of {loc['nodes_total']:<5}{loc['chunks_rewritten']:>5} of {loc['chunks_total']:<4}"
+                  f"{ms['incremental']:>10.1f} ms{ms['full']:>7.0f} ms")
 
 
 if __name__ == "__main__":

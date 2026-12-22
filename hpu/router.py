@@ -1,0 +1,311 @@
+"""Reasoning-order router: settle each request with the least reasoning that is enough.
+
+L0 to L2 share one engine pass, so for an edit the order says what was *needed* to settle it. For
+a repair the tiers really are separate steps, run one after another until one is enough.
+"""
+from __future__ import annotations
+
+import enum
+import os
+import time
+from dataclasses import asdict, dataclass, field
+from typing import TYPE_CHECKING, Any, Callable
+
+from .compiler import CompileError
+from .heuristics import LLMClient, LLMCompiler, LLMError, LLMProposer, Proposal
+from .impact import rank_risks, telemetry_text
+from .search import RepairPlan, Search
+from .store import canonical, natural
+
+if TYPE_CHECKING:
+    from .api import HPU
+
+
+class Order(enum.IntEnum):
+    L0_BOOLEAN = 0
+    L1_RULES = 1
+    L2_GRADED = 2
+    L3_SEARCH = 3
+    L4_MODEL = 4
+    L5_LLM = 5
+
+    @classmethod
+    def parse(cls, value: "Order | str | int") -> "Order":
+        if isinstance(value, int):
+            return cls(value)
+        for o in cls:
+            if str(value).upper() in (o.name, o.name[:2]):
+                return o
+        raise ValueError(f"unknown reasoning order {value!r} (known: {', '.join(o.name for o in cls)})")
+
+
+# Nominal scale of each order, in the brief's terms. Not measured; telemetry carries counts beside it.
+SCALE = {Order.L0_BOOLEAN: "10^0", Order.L1_RULES: "10^5", Order.L2_GRADED: "10^5-10^7",
+         Order.L3_SEARCH: "10^9-10^12", Order.L4_MODEL: "10^12-10^13", Order.L5_LLM: "10^14-10^17"}
+
+
+def subgraph_bits(hpu: "HPU", nodes) -> int:
+    """Size of these nodes, their outgoing edges and their results, as compact JSON."""
+    g, total = hpu.store.g, 0
+    for n in nodes:
+        if n in g:
+            links = [[k, v, a] for _, v, k, a in g.out_edges(n, keys=True, data=True)]
+            total += len(canonical([n, g.nodes[n]["type"], g.nodes[n]["fields"], links,
+                                    hpu.store.derived.get(n, []), hpu.engine.facts.get(n, {})]).encode())
+    return total * 8
+
+
+def telemetry(order: Order, escalations: list[dict], *, bits: int = 0, chunks: int = 0, nodes: int = 0,
+              fact_reads: int = 0, elapsed_ms: float = 0.0, unresolved: str | None = None, **extra) -> dict[str, Any]:
+    return {"order_used": order.name, "escalations": escalations, "estimated_compute_order": SCALE[order],
+            "representation_bits": bits, "chunks_rewritten": chunks, "nodes_evaluated": nodes,
+            "fact_reads": fact_reads, "elapsed_ms": elapsed_ms, "unresolved": unresolved, **extra}
+
+
+def step(a: Order, b: Order, why: str) -> dict[str, str]:
+    return {"from": a.name, "to": b.name, "why": why}
+
+
+def classify(fresh: list[dict], ceiling: Order) -> tuple[Order, list[dict], str | None]:
+    """(order, escalations, what was left unsettled) for an edit, from the findings it caused."""
+    path: list[dict] = []
+    if not fresh:
+        return Order.L0_BOOLEAN, path, None
+    chained = [f for f in fresh if f["order"] != "L0_BOOLEAN"]
+    grey = [f for f in fresh if f["level"] in ("violated_soft", "warning") or (f["level"] == "uncovered" and f["degree"] < 1)]
+    goals = {f["subject"] for f in fresh if f["level"] == "uncovered"}
+    levels: dict[str, set] = {}
+    for f in fresh:
+        levels.setdefault(f["subject"], set()).add(f["level"])
+    split = sorted((n for n, v in levels.items() if len(v) > 1), key=natural)
+    if chained:
+        first = chained[0]
+        why1 = f"{len(chained)} findings follow only by chaining rules, such as {first['subject']} {first['level']} [{first['rule']}]"
+    else:
+        why1 = "a limit is broken, and its consequences have to be derived"
+    why2 = []
+    if grey:
+        why2.append(f"{grey[0]['subject']} is a matter of degree ({grey[0]['level']}, degree {grey[0]['degree']:.2f})")
+    if len(goals) > 1:
+        why2.append(f"{len(goals)} objectives are hit and need ranking")
+    if split:
+        why2.append(f"{split[0]} has competing findings")
+    order = Order.L0_BOOLEAN
+    for target, why in ((Order.L1_RULES, why1), (Order.L2_GRADED, "; ".join(why2))):
+        if why and target <= ceiling:
+            path.append(step(order, target, why))
+            order = target
+        elif why:
+            return order, path, f"{target.name} is above the ceiling of {ceiling.name}, though {why}"
+    return order, path, None
+
+
+@dataclass
+class RepairReport:
+    problems: list[str]                # "node:level" labels it was asked to clear
+    plans: list[RepairPlan]
+    telemetry: dict[str, Any]
+    do_nothing: float
+    best_goal_loosening: float | None = None
+    proposals: list[Proposal] = field(default_factory=list)
+
+    @property
+    def resolved(self) -> bool:
+        return not self.problems or bool(self.plans and self.plans[0].complete and self.plans[0].utility > self.do_nothing)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"problems": self.problems, "resolved": self.resolved, "utility_of_doing_nothing": self.do_nothing,
+                "best_goal_loosening": self.best_goal_loosening, "plans": [asdict(p) for p in self.plans],
+                "telemetry": self.telemetry}
+
+    def to_text(self) -> str:
+        if not self.problems:
+            return "Nothing to repair: no hard problems.\n" + telemetry_text(self.telemetry)
+        lines = [f"Repairing {', '.join(self.problems)}",
+                 f"Doing nothing scores {self.do_nothing:.1f}" + (
+                     f"; the best single step that gives up a goal or raises a limit scores {self.best_goal_loosening:.1f}"
+                     if self.best_goal_loosening is not None else "")]
+        for k, p in enumerate(self.plans, 1):
+            lines.append(f"\n{k}. {p.title}\n   utility {p.utility:.1f}" + ("" if p.complete else "  PARTIAL: hard problems remain")
+                         + ("  concedes a goal or limit" if p.concedes else ""))
+            lines += [f"   - {t}" for t in p.tradeoffs]
+            lines += [f"   assumes: {a}" for a in p.assumes]
+            lines.append("   costs: " + ", ".join(f"{name} {v:.1f}" for name, v in sorted(p.breakdown.items(), key=lambda x: -x[1])))
+        if not self.plans:
+            lines.append("\nNo plan found.")
+        elif not self.resolved:
+            lines.append("\nNone of these is acceptable: " + (self.telemetry["unresolved"] or "hard problems remain"))
+        if s := self.telemetry.get("search"):
+            lines.append(f"\nSearch: {s['states_explored']} states explored, {s['complete_plans']} complete plans, pruned "
+                         + ", ".join(f"{v} {k}" for k, v in s["pruned"].items()) + f", {s['elapsed_ms']:.0f} ms")
+        lines.append(telemetry_text(self.telemetry))
+        return "\n".join(lines)
+
+
+class Router:
+    """`clients` maps L4_MODEL and L5_LLM to objects with complete(system, user). Without them the
+    environment is consulted, and only when the ceiling allows a model at all."""
+
+    def __init__(self, hpu: "HPU", clients: dict[Order, Any] | None = None):
+        self.hpu, self.clients = hpu, clients or {}
+
+    def client(self, order: Order) -> Any:
+        """The model for this order, or None when none is configured."""
+        if order in self.clients:
+            return self.clients[order]
+        prefix = "HPU_SMALL_LLM" if order is Order.L4_MODEL else "HPU_LLM"
+        if not os.environ.get(f"{prefix}_MODEL"):
+            return None
+        return LLMClient(os.environ.get(f"{prefix}_BASE_URL"), os.environ[f"{prefix}_MODEL"], os.environ.get(f"{prefix}_API_KEY"))
+
+    # ---- queries -------------------------------------------------------------------------------------
+    def ask(self, about: str = "state", node: str | None = None, max_order: "Order | str | None" = None) -> dict[str, Any]:
+        """state (L0): what is flagged. why (L1): the derivation. risk (L2): how much, and which first."""
+        need = {"state": Order.L0_BOOLEAN, "why": Order.L1_RULES, "risk": Order.L2_GRADED}
+        if about not in need:
+            raise ValueError(f"ask about one of {', '.join(need)}")
+        order, ceiling = need[about], self.ceiling(max_order)
+        if order > ceiling:
+            raise ValueError(f"{about!r} needs {order.name}, above the ceiling of {ceiling.name}")
+        started, hpu = time.perf_counter(), self.hpu
+        if node is not None:
+            hpu.store.node(node)  # raises if unknown
+        nodes = [node] if node else sorted(hpu.store.derived, key=natural)
+        if about == "state":
+            answer: Any = {n: sorted({f["level"] for f in hpu.store.derived.get(n, [])}) or ["ok"] for n in nodes}
+        elif about == "why":
+            answer = {n: [{"message": f["message"], "because": f["trace"][1:]} for f in hpu.store.derived.get(n, [])] for n in nodes}
+        elif node:
+            answer = hpu.engine.facts.get(node, {})
+        else:
+            answer = rank_risks(hpu.store, hpu.engine.facts)
+        return {"answer": answer, "telemetry": telemetry(order, [], bits=subgraph_bits(hpu, nodes),
+                                                         elapsed_ms=(time.perf_counter() - started) * 1000)}
+
+    def ceiling(self, max_order: "Order | str | None") -> Order:
+        return self.hpu.max_order if max_order is None else Order.parse(max_order)
+
+    # ---- language --------------------------------------------------------------------------------------
+    def compile(self, text: str, max_order: "Order | str | None" = None):
+        """Text to a Change: the built-in grammar first, a model only if that fails and the ceiling allows."""
+        try:
+            return self.hpu.compile_text(text), []
+        except CompileError as err:
+            last, path, at = err, [], Order.L1_RULES
+        for order in (Order.L4_MODEL, Order.L5_LLM):
+            if order > self.ceiling(max_order) or (client := self.client(order)) is None:
+                continue
+            path.append(step(at, order, str(last)))
+            at = order
+            try:
+                return self.hpu.compile_text(text, LLMCompiler(client)), path
+            except (CompileError, LLMError) as err:
+                last = err
+        raise last
+
+    # ---- repairs ----------------------------------------------------------------------------------------
+    def repair(self, order: "Order | str | None" = None, max_order: "Order | str | None" = None,
+               focus: set[str] | None = None, top: int = 3, weights: dict[str, Any] | None = None, **limits) -> RepairReport:
+        """Clear the hard problems. `order` runs exactly one tier; `max_order` caps escalation."""
+        hpu, started = self.hpu, time.perf_counter()
+        evaluated, reads = hpu.engine.total_evaluated, hpu.engine.total_reads
+        only = Order.parse(order) if order is not None else None
+        ceiling = only if only is not None else self.ceiling(max_order)
+        search = Search(hpu, focus, weights)
+        problems = sorted(search.focus, key=lambda x: natural(x.rpartition(":")[0]))
+        path: list[dict] = []
+        at, why, extra, plans = Order.L0_BOOLEAN, "", {}, []
+        loosening = None
+        root = search.evaluate([])
+
+        def finish(unresolved: str | None = None) -> RepairReport:
+            report = RepairReport(problems, plans[:top], telemetry(
+                at, path, bits=subgraph_bits(hpu, search.related), nodes=hpu.engine.total_evaluated - evaluated,
+                fact_reads=hpu.engine.total_reads - reads, elapsed_ms=(time.perf_counter() - started) * 1000,
+                unresolved=unresolved, **extra), root.utility, loosening)
+            report.proposals = [p.proposal() for p in report.plans]
+            return report
+
+        if not problems:
+            return finish()
+        tiers: list[tuple[Order, Callable[[], str]]] = []
+        singles: list = []
+
+        def rules() -> str:
+            """One matching instruction that clears everything without giving anything up."""
+            nonlocal loosening
+            states = [s for s in (search.evaluate([m], expand=False) for m in root.next) if s.signature]
+            fixes = [s for s in states if search.solves(s)]
+            singles[:] = [s for s in fixes if not s.concedes and s.utility > root.utility]
+            given = [s.utility for s in fixes if s.concedes]
+            loosening = max(given, default=None)
+            extra["single_step"] = {"matched": len(states), "clear_everything": len(fixes), "without_concession": len(singles)}
+            if len(singles) == 1:
+                plans[:] = [search._describe(singles[0])]
+                return ""
+            if singles:
+                return f"{len(singles)} single-step repairs would work, so they have to be weighed"
+            return ("every single-step repair that works gives up a goal, a limit or work" if fixes
+                    else "no single-step repair clears every hard problem")
+
+        def graded() -> str:
+            """Conflict resolution among the single-step repairs, by utility."""
+            if only is not None:
+                rules()
+            if singles:
+                singles.sort(key=lambda s: (-s.utility, -s.moves[0]["salience"], s.moves[0]["title"]))
+                plans[:] = [search._describe(s) for s in singles[:top]]
+                return ""
+            return "graded scoring has no acceptable single step to choose from"
+
+        def searching() -> str:
+            nonlocal loosening
+            result = search.run(top=top, **limits)
+            extra["search"] = result.stats
+            plans[:] = result.plans
+            loosening = result.best_goal_loosening if result.best_goal_loosening is not None else loosening
+            if result.acceptable:
+                return ""
+            if result.stats["complete_plans"]:
+                return "every plan that clears the hard problems costs more than leaving them"
+            return f"no combination of up to {result.stats['depth']} moves clears every hard problem"
+
+        def model(which: Order) -> Callable[[], str]:
+            def ask() -> str:
+                client = self.client(which)
+                if client is None:
+                    return f"no model is configured for {which.name}"
+                try:
+                    found = LLMProposer(client).propose(hpu.context())
+                except LLMError as err:
+                    return str(err)
+                good = []
+                for p in found:
+                    s = search.evaluate([{"title": p.title, "ops": hpu.typed(p.change).ops, "assumes": None,
+                                          "heuristic": which.name, "salience": 0}], expand=False)
+                    if s.signature and search.solves(s) and s.utility > root.utility:
+                        good.append(s)
+                good.sort(key=lambda s: -s.utility)
+                if good:
+                    plans[:] = [search._describe(s) for s in good[:top]]
+                    return ""
+                return f"{which.name} proposed nothing that passes the verifier"
+            return ask
+
+        tiers = [(Order.L1_RULES, rules), (Order.L2_GRADED, graded), (Order.L3_SEARCH, searching),
+                 (Order.L4_MODEL, model(Order.L4_MODEL)), (Order.L5_LLM, model(Order.L5_LLM))]
+        why = f"{len(problems)} hard problems are flagged: {', '.join(problems[:4])}"
+        for tier, attempt in tiers:
+            if only is not None and tier is not only:
+                continue
+            if tier > ceiling:
+                return finish(f"{why}; {tier.name} is above the ceiling of {ceiling.name}")
+            if tier >= Order.L4_MODEL and self.client(tier) is None:
+                why = f"{why}; no model is configured for {tier.name}" if "no model" not in why else why
+                continue
+            path.append(step(at, tier, why if only is None else "requested by the caller"))
+            at = tier
+            why = attempt()
+            if not why:
+                return finish()
+        return finish(why)
