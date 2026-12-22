@@ -102,6 +102,7 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--apply-proposal", type=int, metavar="K", help="apply number K of the last list")
     c = add("repair", "clear hard problems with the least reasoning that is enough; nothing is applied")
     c.add_argument("--order", metavar="ORDER", help="run exactly this order, L1 to L5")
+    c.add_argument("--decide", action="store_true", help="have the configured decision server judge what each plan claims")
     c.add_argument("--top", type=int, default=3, help="how many plans to show")
     c.add_argument("--depth", type=int, default=3)
     c.add_argument("--beam", type=int, default=8)
@@ -213,7 +214,7 @@ def run(args: argparse.Namespace) -> int:
         hpu.save(Path(args.file).with_suffix(".json"))
         out({"file": args.file}, f"Wrote {Path(args.file).with_suffix('.json')}")
     elif args.cmd == "repair":
-        report = hpu.repair(order=args.order, top=args.top, depth=args.depth, beam=args.beam, max_states=args.max_states)
+        report = hpu.repair(decider=DecisionClient.from_env() if args.decide else None, order=args.order, top=args.top, depth=args.depth, beam=args.beam, max_states=args.max_states)
         hpu.save()
         out(report.to_dict(), report.to_text() + ("\n\nNone applied; use: hpu propose --apply-proposal K" if report.plans else ""))
     elif args.cmd == "source":

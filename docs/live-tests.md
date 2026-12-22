@@ -5,10 +5,10 @@ The default test run never calls a model. These tests do, and only when you ask 
 | Server | What it can do here | Config file |
 |---|---|---|
 | A text model: Qwen3.8-27B, Qwen4-35B, ... | compile a memo, parse free-form edits, propose repairs (tiers L4 and L5) | `config/llm.env` |
-| The Decision Engine: decision-rust or decision-python | give probabilities: did a discarded sentence matter, does a verified plan look sensible | `config/decision.env` |
+| The Decision Engine: decision-rust or decision-python | give probabilities: did a discarded sentence matter, is a plan's claim realistic | `config/decision.env` |
 
 The Decision Engine writes no text, so it cannot fill L4 or L5. `hpu ingest --decide` uses it to double-check
-discards; the router does not use it.
+discards, and `hpu repair --decide` to judge what each plan claims.
 
 ## 1. Start the servers
 
@@ -57,7 +57,7 @@ set -a && . config/decision.env && set +a && curl -sS "$HPU_DECISION_BASE_URL/he
 .venv/bin/python -m pytest -m live -s
 ```
 
-One side only: add `-k llm` or `-k deci`. A server without a config file is skipped, so check that the summary says `passed`, not `skipped`.
+One side only: add `-k "llm and not decider"` or `-k "deci and not llm"`. A server without a config file is skipped, so check that the summary says `passed`, not `skipped`.
 
 | Test | Passes when |
 |---|---|
@@ -68,28 +68,34 @@ One side only: add `-k llm` or `-k deci`. A server without a config file is skip
 | `decision_server_contract` | routes, auth and answer shapes match |
 | `decision_model_is_not_a_stand_in` | three obvious questions are answered correctly |
 | `decider_rescues_commitments_without_figures` | at most 1 of 8 commitments is missed and at most 1 of 8 harmless sentences is flagged |
-| `decider_weighs_verified_plans` | it answers; its scores are printed beside the utilities for you to compare |
+| `decider_tells_realistic_claims_from_fantasy` | 4 modest claims score below the 0.75 cut-off and 4 absurd ones at or above it |
+| `decider_judges_search_plans` | search plans are judged, and a doubted plan does not count as a solution; scores are printed |
+| `llm_and_decider_together` (needs both servers) | the same for L4 proposals; finding no plan is reported, not failed |
 
 A failure in the middle rows can simply mean the model is not good enough. That is a result worth recording.
 
 **Read the `assumes` lines of a proposed repair.** They are the model's own claims, such as finishing a month early. The verifier checks that a
-plan is consistent, not that its claims are true.
+plan is consistent, not that its claims are true. `--decide` adds a second opinion on them, not proof.
 
 ### Results on 2026-12-22
 
-Qwen4-35B-A3B FP8 and pplx-decider v1.3 (NVFP4), both on RunPod. All nine tests have passed with the current code, though the
-repair tests do not pass every time. These are single small
+Qwen4-35B-A3B FP8 and pplx-decider v1.3 (NVFP4), both on RunPod. All eleven tests have passed with the current code, though the
+repair tests may not pass every time. These are single small
 examples, not an accuracy measurement.
 
 - **Ingestion:** Qwen compiled the reworded memo in about 7 s: the $1.2M cap and the four hires are kept, the $50M joke went to review.
-- **Repairs:** 8 of 9 repair runs with the final rules passed, in 6 to 32 s. In the other, Qwen used all five attempts without a valid plan, so
-  expect this test to fail now and then. Passing plans rest on the model's own claims, such as a new action adding $700K. Before those rules,
+- **Repairs without the Decision Engine:** 8 of 9 runs passed, in 6 to 32 s; in the other, Qwen used all five attempts without a valid plan.
+  Both runs since the feedback was made more specific passed, too few to say the problem is gone. Passing plans rest on the model's own claims, such as a new action adding $700K. Before those rules,
   Qwen closed the gap by declaring larger contributions or inventing a budget.
 - **Decision Engine on ingestion:** on 16 sentences written after the question and cut-off were fixed, it scored the 8 commitments 0.73 or more
   and the 8 harmless ones 0.02 or less. On the sample memo it was asked about 60 sentences and added one needless review (39). An earlier
   wording of the question missed several commitments without figures, so treat the wording as part of the model.
-- **Decision Engine on plans:** it scored the three search plans 0.34, 0.32 and 0.49, so it
-  does not strongly back the plans that utility ranks at 89.6, 89.6 and 88.8.
+- **Decision Engine on plans:** asked whether a whole plan was sound, it scored the three search plans 0.34, 0.32 and 0.49, which is no use for
+  ranking. Asked about single claims it does better: on 8 claims written after the question and cut-off were fixed, the modest ones scored 0.25 or
+  less and the absurd ones 1.00. In between it is less sure: "4 sellers instead of 2 finish in half the time" scored 0.45 to 0.51.
+  It doubted none of the search plans.
+- **Qwen with the Decision Engine:** it doubts Qwen's favourite claim, finishing A11 a month early with no extra resources (0.89). At first that left
+  Qwen with no plan in 4 of 4 runs. Once the feedback spelled out how to add people to an action, 5 of 5 runs found one.
 - **Stalls:** two Qwen requests during development had not returned after 80 s or more. The cause is not known.
 
 ## 5. Try the whole path by hand
@@ -107,6 +113,12 @@ you agree that none is a commitment.
 
 ```bash
 set -a && . config/decision.env && set +a && .venv/bin/hpu ingest data/strategy_memo.md --decide --save --db .hpu/decided.db
+```
+
+Judge repair plans with it:
+
+```bash
+set -a && . config/decision.env && set +a && .venv/bin/hpu repair --decide
 ```
 
 A model picks its own ids, so check which objective is `O2` with `hpu summary`. Search is expected to find nothing acceptable for this

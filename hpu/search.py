@@ -137,6 +137,7 @@ class RepairPlan:
     verdict: dict[str, Any]
     complete: bool                    # clears every hard problem it was asked about
     concedes: bool                    # loosens a goal or raises a limit
+    doubts: list[str] = field(default_factory=list)  # claims a decision model found unrealistic
 
     def proposal(self) -> Proposal:
         return Proposal(self.title, "; ".join(self.tradeoffs), self.change, self.verdict, "search",

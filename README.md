@@ -149,7 +149,15 @@ A model's repair must clear every problem by itself. It may not raise a contribu
 invent a resource; an earlier finish or a backed increase is shown as an assumption and costs utility.
 
 The default tests use scripted replies. The [live tests](docs/live-tests.md) have been run against Qwen4-35B-A3B (FP8) and the Decision
-Engine (pplx-decider v1.3) on RunPod; results are in that guide. The Decision Engine checks ingestion (`--decide`); it is not wired into the router.
+Engine (pplx-decider v1.3) on RunPod; results are in that guide. The Decision Engine checks
+ingestion (`hpu ingest --decide`) and repair plans (`hpu repair --decide`).
+
+**`hpu repair --decide` asks whether a plan's claims are believable.** The verifier checks that a plan is consistent; it cannot tell whether two
+people can do four people's work. Each claim that an action finishes sooner or adds more is written out with its people, budget and dates, and
+the Decision Engine scores it. At 0.75 or more likely unrealistic, the plan is marked `DOUBTED`, ranked below the others and never counted as a
+solution. If every plan is doubted, the router moves to the next order, and an L4 or L5 model is told which claim was not believed. It can only
+object: a plan the verifier refused stays refused. If the server cannot answer about a claim, the command fails. The claims, including action descriptions
+and budgets, go to the server in `HPU_DECISION_BASE_URL`.
 
 ## Locality
 

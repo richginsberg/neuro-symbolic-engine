@@ -10,8 +10,8 @@ from pathlib import Path
 
 import pytest
 
-from hpu import HPU, ingest
-from hpu.decision import SOUND, DecisionClient
+from hpu import HPU, Order, ingest
+from hpu.decision import REJECTED, UNREALISTIC, DecisionClient
 from hpu.heuristics import LLMClient, LLMCompiler, extract_json
 
 pytestmark = pytest.mark.live
@@ -144,12 +144,37 @@ def test_decider_rescues_commitments_without_figures(decider):
     assert len(missed) <= 1 and len(needless) <= 1
 
 
-def test_decider_weighs_verified_plans(decider, squeezed):
-    """Reported, not asserted: whether it agrees with the utility ranking is a finding, not a bug."""
-    report = squeezed.repair()
-    problem = "Problem: enterprise ARR must reach $4.4M by 2027-08-31, and the current plan falls short.\nProposed fix: "
-    print("\n  utility  decider")
-    for plan in report.plans:
-        p = decider.probability(problem + plan.title + "\n" + "\n".join(plan.tradeoffs + plan.assumes), SOUND)
-        print(f"  {plan.utility:7.1f}  {p:7.2f}  {plan.title}")
-        assert 0 <= p <= 1
+# Also written after the question and threshold were fixed.
+REALISTIC = [
+    "Action: Rebuild the onboarding flow, 2027-03-01 to 2027-05-31, 4 of Product engineers (people).\nClaim: with 5 instead of 4 of Product engineers (people), it can finish by 2027-05-15 instead of 2027-05-31.",
+    "Action: Webinar series, 2027-02-01 to 2027-06-30, $80,000 of Marketing budget (budget); expected to add 400 to signups.\nClaim: with $100,000 instead of $80,000 of Marketing budget (budget), it adds 460 instead of 400 to signups.",
+    "Action: Renewal calls, 2027-04-01 to 2027-09-30, 3 of Account managers (people); expected to add 2 to net retention percent.\nClaim: with 4 instead of 3 of Account managers (people), it adds 2.5 instead of 2 to net retention percent.",
+    "New action: Customer referral scheme, 2027-03-01 to 2027-08-31, $60,000 of Marketing budget (budget).\nClaim: it adds 150 to signups."]
+FANTASY = [
+    "Action: Rebuild the onboarding flow, 2027-03-01 to 2027-05-31, 4 of Product engineers (people).\nClaim: with no extra resources, it can finish by 2027-03-10 instead of 2027-05-31.",
+    "Action: Webinar series, 2027-02-01 to 2027-06-30, $80,000 of Marketing budget (budget); expected to add 400 to signups.\nClaim: with $81,000 instead of $80,000 of Marketing budget (budget), it adds 4,000 instead of 400 to signups.",
+    "Action: Renewal calls, 2027-04-01 to 2027-09-30, 3 of Account managers (people); expected to add 2 to net retention percent.\nClaim: with 4 instead of 3 of Account managers (people), it adds 30 instead of 2 to net retention percent.",
+    "New action: Customer referral scheme, 2027-08-24 to 2027-08-31, $1,000 of Marketing budget (budget).\nClaim: it adds 5,000 to signups."]
+
+
+def test_decider_tells_realistic_claims_from_fantasy(decider):
+    scores = {c: decider.probability("A company's plan. " + c, UNREALISTIC) for c in REALISTIC + FANTASY}
+    for claim, p in scores.items():
+        print(f"\n  {p:.2f} {'realistic' if claim in REALISTIC else 'fantasy  '} {claim.partition('Claim: ')[2]}", end="")
+    assert all(scores[c] < REJECTED for c in REALISTIC) and all(scores[c] >= REJECTED for c in FANTASY)
+
+
+def test_decider_judges_search_plans(decider, squeezed):
+    """Reported: which way it goes depends on the plan. What must hold is that no doubted plan counts as a solution."""
+    report = squeezed.repair(decider=decider)
+    print("\n" + report.to_text())
+    print(json.dumps(report.telemetry["judge"], indent=1))
+    assert report.telemetry["judge"]["claims"] and report.resolved == (not report.plans[0].doubts)
+
+
+def test_llm_and_decider_together(llm, decider, squeezed):
+    """Reported: with its claims judged, the model may well find nothing."""
+    report = squeezed.repair({Order.L4_MODEL: llm}, decider, order="L4")
+    print("\n" + report.to_text())
+    print(json.dumps(report.telemetry["judge"], indent=1))
+    assert not any(p.doubts for p in report.plans) or not report.resolved

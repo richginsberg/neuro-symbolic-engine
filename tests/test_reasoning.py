@@ -221,3 +221,94 @@ def test_cli(tmp_path, capsys, monkeypatch):
     assert "L2_GRADED" in run("ask", "risk") and "above the ceiling" in run("ask", "risk", "--max-order", "L0", code=2)
     assert "unknown reasoning order" in run("status", "--max-order", "L9", code=2)
     assert "no heuristic" in run("heuristics", "NOPE", code=2) and "match" in run("verify")
+
+
+# ---- the decision model as judge ----
+class Judge:
+    """Finds a claim unrealistic when it contains one of the given phrases."""
+
+    def __init__(self, *phrases):
+        self.phrases, self.asked = phrases, []
+
+    def probability(self, text, question):
+        self.asked.append(text)
+        return 0.9 if any(p in text for p in self.phrases) else 0.2
+
+
+def test_claims_are_written_out_with_their_means(squeezed):
+    from hpu.judge import claims_of
+    typed = squeezed.typed
+    say = lambda *ops: claims_of(squeezed, typed({"summary": "x", "ops": list(ops)}))
+    due = lambda **v: {"op": "set", "id": "A11", "values": v}
+    text = say(due(due_date="2027-08-31"))["A11"]
+    assert "2027-08-02 to 2027-09-24, 2 of" in text and "expected to add 600,000 to enterprise arr" in text
+    assert text.endswith("Claim: with no extra resources, it can finish by 2027-08-31 instead of 2027-09-24.")
+    assert "with 4 instead of 2 of" in say(due(due_date="2027-08-31"), {"op": "set_edge", "id": "A11", "type": "consumes", "dst": "R3", "values": {"amount": 4}})["A11"]
+    assert not say(due(start_date="2027-07-01", due_date="2027-08-31"))  # moved, not squeezed
+    new = say({"op": "add_node", "id": "A20", "type": "Action", "values": {"description": "Upsell", "start_date": "2027-06-01", "due_date": "2027-08-31"}},
+              {"op": "add_edge", "id": "A20", "type": "supports", "dst": "O3", "values": {"contribution": 700_000}})
+    assert "New action: Upsell" in new["A20"] and "no people or budget" in new["A20"] and "it adds 700,000 to enterprise arr" in new["A20"]
+
+
+def test_no_judge_changes_nothing(squeezed):
+    plain, content = squeezed.repair(), squeezed.repair(decider=Judge())
+    assert [(p.title, p.utility) for p in plain.plans] == [(p.title, p.utility) for p in content.plans]
+    assert "judge" not in plain.telemetry and content.telemetry["judge"]["claims"] and not content.telemetry["judge"]["rejected"]
+
+
+def test_doubted_plans_come_last_and_say_why(squeezed):
+    first = squeezed.repair().plans[0]
+    before = state(squeezed)
+    r = squeezed.repair(decider=Judge("399,000 instead of"))
+    assert r.resolved and not r.plans[0].doubts and r.plans[0].title != first.title
+    assert state(squeezed) == before
+
+
+def test_when_every_ambitious_plan_is_doubted_an_honest_concession_is_left(squeezed):
+    judge = Judge("Claim")
+    r = squeezed.repair(decider=judge)
+    assert r.resolved and r.plans[0].concedes and not r.plans[0].doubts and r.plans[1].doubts
+    assert len(judge.asked) == len(set(judge.asked))  # each claim once
+
+
+def test_when_every_plan_is_doubted_nothing_is_solved(hpu):
+    hpu.edit_objective("O3", deadline="2027-08-31")
+    r = hpu.repair(decider=Judge("Claim"), max_order="L2")
+    assert r.plans and all(p.doubts for p in r.plans) and not r.resolved and "DOUBTED A" in r.to_text()
+    assert "every plan unrealistic" in r.telemetry["unresolved"] and "L3_SEARCH is above" in r.telemetry["unresolved"]
+
+
+def test_a_doubted_single_step_escalates_to_search(hpu):
+    hpu.edit_objective("O3", deadline="2027-08-31")
+    assert hpu.repair().telemetry["order_used"] == "L2_GRADED"
+    r = hpu.repair(decider=Judge("Claim"))
+    assert r.telemetry["order_used"] == "L3_SEARCH" and any("unrealistic" in e["why"] for e in r.telemetry["escalations"])
+
+
+def test_a_model_is_told_which_claim_is_not_believed(squeezed):
+    plan = lambda n: json.dumps([{"title": "t", "change": {"summary": "x", "ops": [
+        {"op": "set", "id": "A11", "values": {"due_date": "2027-08-31"}},
+        {"op": "set_edge", "id": "A11", "type": "consumes", "dst": "R3", "values": {"amount": n}},
+        {"op": "set_edge", "id": "A11", "type": "supports", "dst": "O3", "values": {"contribution": 700_000}}]}}])
+    prompts, replies = [], [plan(3), plan(4)]
+
+    class Learns:
+        def complete(self, system, user):
+            prompts.append(user)
+            return replies[len(prompts) - 1]
+    r = squeezed.repair({Order.L4_MODEL: Learns()}, Judge("with 3 instead of 2"), order="L4")
+    assert "not believable: A11: with 3 instead of 2" in prompts[1] and r.resolved and len(prompts) == 2
+
+
+def test_a_broken_judge_is_an_error_not_approval(squeezed):
+    from hpu.decision import DecisionError
+
+    class Down:
+        def probability(self, text, question):
+            raise OSError("no route")
+    ops = [{"op": "set", "id": "A11", "values": {"due_date": "2027-08-31"}}, {**BACKING},
+           {"op": "set_edge", "id": "A7", "type": "supports", "dst": "O3", "values": {"contribution": 1_400_000}}]
+    model = Model(json.dumps([{"title": "t", "change": {"summary": "x", "ops": ops}}]))
+    for options in ({}, {"clients": {Order.L4_MODEL: model}, "order": "L4"}):
+        with pytest.raises(DecisionError):
+            squeezed.repair(decider=Down(), **options)

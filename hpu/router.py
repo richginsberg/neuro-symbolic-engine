@@ -12,6 +12,8 @@ from dataclasses import asdict, dataclass, field
 from typing import TYPE_CHECKING, Any, Callable
 
 from .compiler import CompileError
+from .decision import DecisionError
+from .judge import Judge
 from .heuristics import LLMClient, LLMCompiler, LLMError, LLMProposer, Proposal
 from .impact import rank_risks, telemetry_text
 from .search import RepairPlan, Search
@@ -111,7 +113,8 @@ class RepairReport:
 
     @property
     def resolved(self) -> bool:
-        return not self.problems or bool(self.plans and self.plans[0].complete and self.plans[0].utility > self.do_nothing)
+        return not self.problems or bool(self.plans and self.plans[0].complete and self.plans[0].utility > self.do_nothing
+                                         and not self.plans[0].doubts)
 
     def to_dict(self) -> dict[str, Any]:
         return {"problems": self.problems, "resolved": self.resolved, "utility_of_doing_nothing": self.do_nothing,
@@ -130,6 +133,7 @@ class RepairReport:
                          + ("  concedes a goal or limit" if p.concedes else ""))
             lines += [f"   - {t}" for t in p.tradeoffs]
             lines += [f"   assumes: {a}" for a in p.assumes]
+            lines += [f"   DOUBTED {d}" for d in p.doubts]
             lines.append("   costs: " + ", ".join(f"{name} {v:.1f}" for name, v in sorted(p.breakdown.items(), key=lambda x: -x[1])))
         if not self.plans:
             lines.append("\nNo plan found.")
@@ -167,6 +171,16 @@ def claims(hpu: "HPU", ops: list) -> tuple[list[str], list[str]]:
     return refused, assumed
 
 
+def more_means(hpu: "HPU", ops: list) -> str:
+    """How to put more behind the actions a change touches, spelled out: the ops to write and what is in use now."""
+    store, now = hpu.store, []
+    for i in sorted({op.id for op in ops if op.id in store.g and store.node(op.id)["type"] == "Action"}, key=natural):
+        now += [f"{i} uses {e.get('amount') or 0:,} of {r}" for r, e in store.out(i, "consumes")]
+    return ("To put more people or budget behind an action that already uses a resource, include a set_edge op of type consumes "
+            f"with the larger new total ({'; '.join(now) or 'none is in use now'}); use add_edge only for a resource it does not use yet. "
+            "Or claim less, or find another way")
+
+
 def _now(hpu: "HPU", op: Any, name: str) -> Any:
     """The attribute's present value on the edge this op writes, or 0."""
     g = hpu.store.g
@@ -196,8 +210,9 @@ class Router:
     """`clients` maps L4_MODEL and L5_LLM to objects with complete(system, user). Without them the
     environment is consulted, and only when the ceiling allows a model at all."""
 
-    def __init__(self, hpu: "HPU", clients: dict[Order, Any] | None = None):
+    def __init__(self, hpu: "HPU", clients: dict[Order, Any] | None = None, decider: Any = None):
         self.hpu, self.clients = hpu, clients or {}
+        self.judge = Judge(hpu, decider) if decider is not None else None
 
     def client(self, order: Order) -> Any:
         """The model for this order, or None when none is configured."""
@@ -269,6 +284,8 @@ class Router:
         root = search.evaluate([])
 
         def finish(unresolved: str | None = None) -> RepairReport:
+            if self.judge:
+                extra["judge"] = self.judge.summary()
             report = RepairReport(problems, plans[:top], telemetry(
                 at, path, bits=subgraph_bits(hpu, search.related), nodes=hpu.engine.total_evaluated - evaluated,
                 fact_reads=hpu.engine.total_reads - reads, elapsed_ms=(time.perf_counter() - started) * 1000,
@@ -310,7 +327,7 @@ class Router:
 
         def searching() -> str:
             nonlocal loosening
-            result = search.run(top=top, **limits)
+            result = search.run(top=top * 3 if self.judge else top, **limits)  # spares, in case some are doubted
             extra["search"] = result.stats
             plans[:] = result.plans
             loosening = result.best_goal_loosening if result.best_goal_loosening is not None else loosening
@@ -319,6 +336,15 @@ class Router:
             if result.stats["complete_plans"]:
                 return "every plan that clears the hard problems costs more than leaving them"
             return f"no combination of up to {result.stats['depth']} moves clears every hard problem"
+
+        def doubted() -> str:
+            """Believable plans first. If there is none, that is a reason to think harder."""
+            if not self.judge or not plans:
+                return ""
+            for p in plans:
+                p.doubts = self.judge.doubts(hpu.typed(p.change))
+            plans.sort(key=lambda p: bool(p.doubts))
+            return f"the decision model finds every plan unrealistic, such as {plans[0].doubts[0]}" if plans[0].doubts else ""
 
         def model(which: Order) -> Callable[[], str]:
             def ask() -> str:
@@ -331,14 +357,20 @@ class Router:
 
                 def short(change) -> str:
                     if refused := claims(hpu, change.ops)[0]:
-                        return f"{'; '.join(refused)}: put resources the plan already has behind it with a consumes edge, or find another way"
+                        return f"{'; '.join(refused)}. {more_means(hpu, change.ops)}"
                     s = score("", change)
                     if left := sorted(search.focus - set(s.verdict.resolves)):
                         return f"valid, but on its own it leaves {', '.join(left)}{gap(hpu, change, left)}; add the ops that clear it to this same change"
-                    return "" if s.utility > root.utility else "it gives up more than the problem costs"
+                    if s.utility <= root.utility:
+                        return "it gives up more than the problem costs"
+                    if self.judge and (doubts := self.judge.doubts(change)):
+                        return f"not believable: {'; '.join(doubts)}. {more_means(hpu, change.ops)}"
+                    return ""
 
                 try:
                     found = LLMProposer(client, rounds=5, require=short).propose(hpu.context())
+                except DecisionError:
+                    raise
                 except LLMError as err:
                     return str(err)
                 changes = [(p.title, hpu.typed(p.change)) for p in found]
@@ -364,7 +396,7 @@ class Router:
                 continue
             path.append(step(at, tier, why if only is None else "requested by the caller"))
             at = tier
-            why = attempt()
+            why = attempt() or doubted()
             if not why:
                 return finish()
         return finish(why)

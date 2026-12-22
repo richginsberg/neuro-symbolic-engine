@@ -84,6 +84,10 @@ The default ceiling is L3: nothing reaches a model unless the caller raises it. 
 an edit the order names what was needed to settle it, not a separate run. The scales are the nominal ones from the brief;
 telemetry prints measured counts (nodes, fact reads, states) beside them.
 
+Optionally a decision model judges the plans each order returns (`judge.py`). It sees one claim at a time, in words, not the whole plan: asked
+whether whole plans looked sensible, it gave no useful ranking. A doubted plan does not settle the problem, so the router escalates. The model
+can veto but never approve, and its answers do not change utilities.
+
 ## Ingestion
 Sentences are matched against patterns for objectives, resources, projects, limits, ordering and assumptions. Every
 other sentence goes to the discard log as `negative_value` (obsolete, or contradicts a commitment), `zero_value` (filler,

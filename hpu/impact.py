@@ -241,6 +241,8 @@ def telemetry_text(t: dict[str, Any]) -> str:
              f"{t['nodes_evaluated']} nodes evaluated, {t['fact_reads']} fact reads, active subgraph "
              f"{t['representation_bits']:,} bits, {t['chunks_rewritten']} chunks rewritten, {t['elapsed_ms']:.2f} ms"]
     lines += [f"  escalated {e['from']} -> {e['to']}: {e['why']}" for e in t["escalations"]]
+    if j := t.get("judge"):
+        lines.append(f"  decision model: asked about {j['claims']} claims, found {j['rejected']} unrealistic")
     if t.get("unresolved"):
         lines.append(f"  stopped: {t['unresolved']}")
     return "\n".join(lines)

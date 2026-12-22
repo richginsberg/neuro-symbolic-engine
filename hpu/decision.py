@@ -1,7 +1,8 @@
 """Client for a decision server: typed questions about a text in, probabilities out.
 
 Such a model writes no text, so it cannot propose repairs or compile a memo. It can judge what the other parts
-produce: `ingest(..., decider=...)` asks it about every sentence that was about to be discarded."""
+produce: `ingest(..., decider=...)` asks it about every sentence that was about to be
+discarded, and `repair(decider=...)` about every claim a plan makes (judge.py)."""
 from __future__ import annotations
 
 import json
@@ -18,7 +19,13 @@ COMMITS = {"type": "noul", "instructions": "The state is one sentence from a com
            "history, greetings, jokes, rumours, and for plans the sentence says were dropped."}
 # Set below one half on purpose: a needless review costs a glance, a lost commitment costs the plan.
 COMMITTED = 0.35
-SOUND = {"type": "noul", "instructions": "Is this a sensible way for the company to fix the problem described?"}
+UNREALISTIC = {"type": "noul", "instructions": "Would an experienced operator reject this claim as unrealistic, because the result is far "
+               "out of proportion to the change in people, budget or time?"}
+REJECTED = 0.75
+
+
+class DecisionError(LLMError):
+    """The decision server could not answer. Callers must not read that as approval."""
 
 
 class DecisionClient:
@@ -29,7 +36,7 @@ class DecisionClient:
     def from_env(cls) -> "DecisionClient":
         base = os.environ.get("HPU_DECISION_BASE_URL")
         if not base:
-            raise LLMError("set HPU_DECISION_BASE_URL to the decision server")
+            raise DecisionError("set HPU_DECISION_BASE_URL to the decision server")
         return cls(base, os.environ.get("HPU_DECISION_API_KEY", ""), float(os.environ.get("HPU_DECISION_TIMEOUT") or 90))
 
     def _call(self, path: str, body: dict | None = None) -> dict[str, Any]:
@@ -41,9 +48,9 @@ class DecisionClient:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                 return json.load(resp)
         except urllib.error.HTTPError as err:
-            raise LLMError(f"decision server: HTTP {err.code} {err.read(300).decode(errors='replace')}") from err
+            raise DecisionError(f"decision server: HTTP {err.code} {err.read(300).decode(errors='replace')}") from err
         except (OSError, ValueError) as err:
-            raise LLMError(f"decision server at {self.base_url} failed: {err}") from err
+            raise DecisionError(f"decision server at {self.base_url} failed: {err}") from err
 
     def health(self) -> dict[str, Any]:
         return self._call("/health")
@@ -51,7 +58,7 @@ class DecisionClient:
     def decide(self, state: str, questions: dict[str, dict]) -> dict[str, dict]:
         answers = self._call("/v1/decisions", {"state": state, "questions": questions}).get("answers", {})
         if set(answers) != set(questions):
-            raise LLMError(f"decision server answered {sorted(answers)}, not {sorted(questions)}")
+            raise DecisionError(f"decision server answered {sorted(answers)}, not {sorted(questions)}")
         return answers
 
     def probability(self, state: str, question: dict) -> float:
