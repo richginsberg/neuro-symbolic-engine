@@ -88,6 +88,8 @@ skipping the check. It sends those sentences to the server in `HPU_DECISION_BASE
 reason instead of a probability. Sentences it does not answer for still count as not double-checked. With Qwen4-35B it caught 45 of 45
 commitments and wrongly flagged 2 to 4 of 55 other sentences, on a set written by an author who had not seen the instructions. The sentences are
 invented and only that model was tried. `hpu.reopen([12], "why")` sends a discarded sentence back to review.
+`hpu.draft(12, client)` asks a model for the change that would add such a sentence to the plan, with whatever the sentence does not say marked as a guess.
+Nothing is applied until you pass the change to `hpu.adopt(12, draft.change)`; rolling that back opens the sentence again.
 
 The default extractor is a pattern parser for this kind of English, not general language understanding. It expects:
 `committed to growing X from A to B by DATE`; `we have N <team>`; `the <x> budget is $N`; `<x> spend must not exceed $N`;

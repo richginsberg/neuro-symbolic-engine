@@ -58,8 +58,45 @@ def dismiss(record: dict[str, Any], sentences: Iterable[int], actor: str | None 
     return _totals(rec)
 
 
+def adopt(record: dict[str, Any], sentence: int, elements: Iterable[str], change: str, actor: str | None = None, note: str = "") -> dict[str, Any]:
+    """The ingestion record once a person has added this open sentence to the plan, as these elements, in this logged change."""
+    if sentence not in open_sentences(record):
+        raise DismissError(f"cannot add {sentence}: only sentences that need review, or whose figures are missing, can be added to the plan")
+    rec = copy.deepcopy(record)
+    figures = list(zip(rec["missing_from"], rec["missing"]))
+    opened = [d for d in rec["review"] if d["sentence"] == sentence]
+    rec.setdefault("decisions", []).append({
+        "sentence": sentence, "decision": "added", "actor": actor, "note": note, "at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
+        "was": [d["reason"] for d in opened] + [f"missing {m}" for n, m in figures if n == sentence], "change": change,
+        "undo": {"review": opened, "missing": [m for n, m in figures if n == sentence], "elements": []}})
+    for e in elements:
+        if sentence not in (where := rec["provenance"].setdefault(e, [])):
+            where.append(sentence)
+            where.sort()
+            rec["decisions"][-1]["undo"]["elements"].append(e)
+    rec["review"] = [d for d in rec["review"] if d["sentence"] != sentence]
+    rec["missing"], rec["missing_from"] = [m for n, m in figures if n != sentence], [n for n, _ in figures if n != sentence]
+    return _totals(rec)
+
+
+def unadopt(record: dict[str, Any], change: str) -> dict[str, Any]:
+    """The record once the change that added a sentence has been rolled back: the sentence is open again."""
+    rec = copy.deepcopy(record)
+    for d in [d for d in rec.get("decisions", []) if d.get("change") == change]:
+        rec["decisions"].remove(d)
+        for e in d["undo"]["elements"]:
+            rec["provenance"][e].remove(d["sentence"])
+            if not rec["provenance"][e]:
+                del rec["provenance"][e]
+        rec["review"] = sorted(rec["review"] + d["undo"]["review"], key=lambda x: x["sentence"])
+        both = sorted([*zip(rec["missing_from"], rec["missing"]), *((d["sentence"], m) for m in d["undo"]["missing"])], key=lambda x: x[0])
+        rec["missing"], rec["missing_from"] = [m for _, m in both], [n for n, _ in both]
+    return _totals(rec)
+
+
 def _totals(rec: dict[str, Any]) -> dict[str, Any]:
     if "retained" in rec:  # a saved record also carries totals
+        rec["compiled"] = len({n for where in rec["provenance"].values() for n in where})
         rec["retained"] = not (rec["review"] or rec["missing"])
         rec["by_category"] = {c: sum(d["category"] == c for d in rec["discards"]) for c in rec["by_category"]}
     return rec

@@ -62,7 +62,7 @@ def split(text: str) -> tuple[list[Sentence], dict[str, str]]:
 MONTHS = {m: i for i, m in enumerate(("january february march april may june july august september "
                                       "october november december").split(), 1)}
 NUMBERS = {w: i for i, w in enumerate("zero one two three four five six seven eight nine ten eleven twelve".split())}
-DATE = rf"(?:{'|'.join(m.title() for m in MONTHS)}) \d{{1,2}}(?:, \d{{4}})?|\d{{4}}-\d\d-\d\d"
+DATE = rf"(?:{'|'.join(m.title() for m in MONTHS)}) \d{{1,2}}(?!\d)(?:, \d{{4}})?|\d{{4}}-\d\d-\d\d"
 QTY = r"\$?\d+(?:,\d{3})*(?:\.\d+)?(?:[KMB]\b|%)?"
 COUNT = rf"(?:\d+|{'|'.join(NUMBERS)})"
 PERSON = r"[A-Z][\w'-]+ [A-Z][\w'-]+"

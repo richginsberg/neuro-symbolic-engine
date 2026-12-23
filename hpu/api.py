@@ -13,7 +13,7 @@ from .heuristics import (Context, HeuristicProposer, LLMCompiler, Proposal, Temp
                          Verdict, detach, suggest)
 from .impact import Engine, ImpactReport, build_findings, problem_keys, rank_risks
 from .router import Order, RepairReport, Router, classify, subgraph_bits, telemetry
-from .review import dismiss, open_sentences, reopen
+from .review import adopt, dismiss, open_sentences, reopen, unadopt
 from .rules import RULES, Reader, overlay, read_heuristics
 from .search import check_weights
 from .storage import ConflictError, SQLiteStorage, Storage
@@ -148,6 +148,23 @@ class HPU:
     def reopen(self, sentences: Any, note: str = "") -> dict[str, Any]:
         """Send discarded memo sentences back to review. Logged like `dismiss`, which can settle them again."""
         return self._decide(reopen, "send back memo sentences", sentences, note)
+
+    def draft(self, sentence: int, client: Any, hint: str = "", rounds: int = 3) -> "Draft":
+        """Ask a model for the change that would add a memo sentence to the plan. Nothing is applied: show it to a person, then `adopt` it."""
+        from .drafting import draft
+        return draft(self, sentence, client, hint, rounds)
+
+    def adopt(self, sentence: int, change: Any, note: str = "") -> ImpactReport:
+        """Apply a change that adds an open memo sentence to the plan, and record that the sentence is in it. Like any edit it may bring
+        problems to light. Rolling the change back opens the sentence again."""
+        if sentence not in self.unresolved:
+            raise StoreError(f"sentence {sentence} is not waiting for review")
+        change = self.typed(change.to_dict() if isinstance(change, Change) else change)
+        report = self.apply(Change(f"add memo sentence {sentence}: {change.summary}" + (f" ({note})" if note else ""), change.ops, change.notes), "adopt")
+        new = [op.id for op in change.ops if op.op == "add_node"]
+        touched = [op.id for op in change.ops if "edge" not in op.op or not {op.id, op.dst} & set(new)]
+        self.ingestion = adopt(self.ingestion, sentence, dict.fromkeys(touched), report.change_id, self.actor, note)
+        return report
 
     def _decide(self, decide: Callable, what: str, sentences: Any, note: str) -> dict[str, Any]:
         if not self.ingestion:
@@ -338,8 +355,11 @@ class HPU:
         if moved:
             raise StoreError(f"cannot roll back {entry['id']}: changed again since: {', '.join(sorted(moved))}")
         delta = store.revert(entry["before"], strict=True)
-        return self._commit(Change(f"roll back {entry['id']} ({entry['summary']})", []), delta,
-                            "rollback", started, reverts=entry["id"])
+        report = self._commit(Change(f"roll back {entry['id']} ({entry['summary']})", []), delta,
+                              "rollback", started, reverts=entry["id"])
+        if entry["kind"] == "adopt" and self.ingestion:
+            self.ingestion = unadopt(self.ingestion, entry["id"])
+        return report
 
     def reader(self) -> Reader:
         return Reader(self.store, self.store.derived, self.engine.facts)

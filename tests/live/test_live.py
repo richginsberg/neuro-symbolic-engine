@@ -10,9 +10,10 @@ from pathlib import Path
 
 import pytest
 
-from hpu import HPU, Order, ingest
+from hpu import HPU, Order, ingest, ingest_text
 from hpu.decision import COMMITTED, REJECTED, UNREALISTIC, ChatDecider, DecisionClient
 from hpu.heuristics import LLMClient, LLMCompiler, extract_json
+from hpu.rules import data_file
 
 pytestmark = pytest.mark.live
 SEED = Path(__file__).parents[2] / "data" / "seed_plan.json"
@@ -189,3 +190,21 @@ def test_llm_and_decider_together(llm, decider, squeezed):
     print("\n" + report.to_text())
     print(json.dumps(report.telemetry["judge"], indent=1))
     assert not any(p.doubts for p in report.plans) or not report.resolved
+
+
+# ---- adding a sentence to the plan ----
+@pytest.mark.parametrize("text, elements", [
+    ("Travel stays under $80K for the whole company this year.", {"Constraint"}),
+    ("The Lisbon office closes on August 31.", {"Action"}),
+    ("Nobody starts on the referral programme until the new onboarding is live.", {"Action"}),
+    ("Our customers seem happier than ever.", None)])
+def test_llm_drafts_a_sentence(llm, text, elements):
+    hpu = ingest_text(data_file("strategy_memo.md").read_text()).hpu()
+    n = max(map(int, hpu.ingestion["source"])) + 1
+    hpu.ingestion["source"][str(n)] = text
+    d = hpu.draft(n, llm)
+    print("\n ", d.change and [str(o) for o in d.change.ops], d.guesses, d.reason)
+    if elements is None:
+        assert d.change is None
+    else:
+        assert elements <= {(d.after["nodes"].get(o.id) or hpu.store.node(o.id))["type"] for o in d.change.ops}
