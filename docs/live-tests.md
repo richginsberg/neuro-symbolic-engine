@@ -68,6 +68,7 @@ One side only: add `-k "llm and not decider"` or `-k "deci and not llm"`. A serv
 | `decision_server_contract` | routes, auth and answer shapes match |
 | `decision_model_is_not_a_stand_in` | three obvious questions are answered correctly |
 | `decider_rescues_commitments_without_figures` | at most 1 of 8 commitments is missed and at most 1 of 8 harmless sentences is flagged |
+| `llm_second_look` | on 100 sentences, at most 4 of 45 commitments are missed and at most 11 of 55 others flagged |
 | `decider_tells_realistic_claims_from_fantasy` | 4 modest claims score below the 0.75 cut-off and 4 absurd ones at or above it |
 | `decider_judges_search_plans` | search plans are judged, and a doubted plan does not count as a solution; scores are printed |
 | `llm_and_decider_together` (needs both servers) | the same for L4 proposals; finding no plan is reported, not failed |

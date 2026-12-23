@@ -14,11 +14,27 @@ class IngestError(ValueError):
 
 
 class DismissError(IngestError, StoreError):
-    """The numbers given are not open. The caller's mistake, so a model is not asked to correct it."""
+    """The numbers given are not open, or not discarded. The caller's mistake, so a model is not asked to correct it."""
 
 
 def open_sentences(record: dict[str, Any]) -> list[int]:
     return sorted({d["sentence"] for d in record.get("review", [])} | set(record.get("missing_from", [])))
+
+
+def reopen(record: dict[str, Any], sentences: Iterable[int], actor: str | None = None, note: str = "") -> dict[str, Any]:
+    """The ingestion record with these discarded sentences sent back to review, by a person who thinks they matter."""
+    chosen = sorted(set(sentences))
+    if wrong := sorted(set(chosen) - {d["sentence"] for d in record.get("discards", [])}):
+        raise DismissError(f"cannot send back {wrong}: only discarded sentences can be sent back to review")
+    rec, at = copy.deepcopy(record), dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+    back = [d for d in rec["discards"] if d["sentence"] in chosen]
+    for d in back:
+        rec.setdefault("decisions", []).append({"sentence": d["sentence"], "decision": "reopened", "actor": actor, "note": note, "at": at,
+                                                "was": [f"{d['category']}: {d['reason']}"]})
+    rec["discards"] = [d for d in rec["discards"] if d["sentence"] not in chosen]
+    rec["review"] = sorted(rec["review"] + [{**d, "category": "review", "reason": f"sent back to review by a person (was {d['category']}: {d['reason']})"}
+                                            for d in back], key=lambda d: d["sentence"])
+    return _totals(rec)
 
 
 def dismiss(record: dict[str, Any], sentences: Iterable[int], actor: str | None = None, note: str = "") -> dict[str, Any]:
@@ -39,6 +55,10 @@ def dismiss(record: dict[str, Any], sentences: Iterable[int], actor: str | None 
     rec["review"] = [d for d in rec["review"] if d["sentence"] not in chosen]
     rec["missing"] = [m for n, m in figures if n not in chosen]
     rec["missing_from"] = [n for n, _ in figures if n not in chosen]
+    return _totals(rec)
+
+
+def _totals(rec: dict[str, Any]) -> dict[str, Any]:
     if "retained" in rec:  # a saved record also carries totals
         rec["retained"] = not (rec["review"] or rec["missing"])
         rec["by_category"] = {c: sum(d["category"] == c for d in rec["discards"]) for c in rec["by_category"]}

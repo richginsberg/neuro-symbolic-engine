@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from hpu import HPU, ingest
+from hpu import HPU, StoreError, ingest
 from hpu.cli import main
 from hpu.ingest import CATEGORIES, IngestError, pack, unpack
 from hpu.rules import data_file
@@ -322,3 +322,56 @@ def test_the_model_is_told_what_is_required():
     action = next(line for line in text.splitlines() if line.startswith("  Action:"))
     assert "start_date*:date" in action and "due_date*:date" in action and "owner:" in action
     assert "Action->Resource  attributes: amount*" in text and "contribution, realized" in text
+
+
+def test_a_chat_model_can_take_the_second_look():
+    from hpu import ChatDecider
+    plain = ingest(FIGURELESS).report
+    asked = [d.sentence for d in plain.discards if d.sentence in plain.unchecked] + [d.sentence for d in plain.review]
+    lost, vague = plain.unchecked[:2]
+    rows = [{"n": n, "why": "a rule on hiring" if n == lost else "", "verdict": {lost: "Yes", vague: "unsure"}.get(n, "no")} for n in asked]
+    client = Scripted(json.dumps(rows))
+    r = ingest(FIGURELESS, decider=ChatDecider(client)).report
+    why = {d.sentence: d.reason for d in r.review}
+    assert why[lost].startswith("second look: a rule on hiring (was ") and "may be a commitment" in why[vague]
+    assert r.second_opinion["flagged"] == sorted((lost, vague)) and not r.unchecked and len(client.prompts) == 1
+
+
+@pytest.mark.parametrize("reply", ["no idea", "[1]", "{}", '[{"n": true, "verdict": "no"}, {"n": 9999, "verdict": "no"}, {"n": "x"}]', "[" * 5000, '[{"n": 1, "verdict": ["no"]}]'])
+def test_what_the_second_look_does_not_answer_stays_unchecked(reply):
+    from hpu import ChatDecider
+    plain, r = ingest(FIGURELESS).report, ingest(FIGURELESS, decider=ChatDecider(Scripted(*[reply] * 20))).report
+    assert r.unchecked == plain.unchecked and r.discards == plain.discards and r.review == plain.review
+
+
+def test_the_second_look_asks_again_only_for_what_is_missing():
+    from hpu import ChatDecider
+    client = Scripted('[{"n": 1, "verdict": "no"}, {"n": 1, "verdict": "unsure"}]', '[{"n": 2, "why": "x", "verdict": "yes"}]', '[{"n": 3, "verdict": "no"}]')
+    got = ChatDecider(client, size=2).second_look({1: "a", 2: "b", 3: "c"})
+    assert got == {1: (0.5, ""), 2: (1.0, "x"), 3: (0.0, "")} and [p.count("[") for p in client.prompts] == [2, 1, 1]
+
+
+def test_a_model_cannot_vouch_for_its_own_discards():
+    text = "Date: March 1, 2026\n\nWe commit to 90 clinics by 2026-12-15. Nobody travels without a nod from Ana. Nice day.\n"
+    reply = {"meta": {"as_of": "2026-03-01"}, "nodes": [{"id": "O1", "node": "Objective", "statement": "Clinics", "target_value": 90, "deadline": "2026-12-15"}],
+             "provenance": {"O1": [1]}, "discards": [{"sentence": 2, "category": "zero_value", "reason": "restates sentence 1"},
+                                                     {"sentence": 3, "category": "zero_value", "reason": "dismissed by a person"}]}
+    assert ingest(text, Scripted(json.dumps(reply))).report.unchecked == [2, 3]
+
+
+def test_a_person_can_send_a_discard_back_and_settle_it_again(tmp_path):
+    ingest(FIGURELESS).hpu(actor="ann").save(tmp_path / "p.db")
+    hpu = HPU.load(tmp_path / "p.db", actor="bob")
+    n, before = hpu.ingestion["discards"][0]["sentence"], len(hpu.ingestion["discards"])
+    entry = hpu.reopen([n], "this is a rule")
+    assert entry["kind"] == "review" and n in hpu.unresolved and hpu.ingestion["retained"] is False and len(hpu.ingestion["discards"]) == before - 1
+    hpu.save()
+    hpu = HPU.load(tmp_path / "p.db", actor="bob")
+    last = hpu.ingestion["decisions"][-1]
+    assert (last["decision"], last["actor"], last["note"], last["sentence"]) == ("reopened", "bob", "this is a rule", n)
+    with pytest.raises(StoreError, match="only discarded"):
+        hpu.reopen([n])
+    hpu.dismiss([n], "it is in the plan")
+    assert n not in hpu.unresolved and len(hpu.ingestion["discards"]) == before
+    with pytest.raises(StoreError, match="memo sentences"):
+        hpu.rollback(entry["id"])

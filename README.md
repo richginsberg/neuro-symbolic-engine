@@ -84,6 +84,11 @@ and sends likely commitments to review. It can only add to the review list, neve
 cut-off is 0.35, below one half on purpose: a needless review costs a glance. If the server is unreachable, the command fails instead of
 skipping the check. It sends those sentences to the server in `HPU_DECISION_BASE_URL`; see [docs/live-tests.md](docs/live-tests.md).
 
+**A chat model can do the same check**, from Python: `ingest_text(memo, client=client, decider=ChatDecider(client))`. It gives a verdict and a short
+reason instead of a probability. Sentences it does not answer for still count as not double-checked. With Qwen4-35B it caught 45 of 45
+commitments and wrongly flagged 2 to 4 of 55 other sentences, on a set written by an author who had not seen the instructions. The sentences are
+invented and only that model was tried. `hpu.reopen([12], "why")` sends a discarded sentence back to review.
+
 The default extractor is a pattern parser for this kind of English, not general language understanding. It expects:
 `committed to growing X from A to B by DATE`; `we have N <team>`; `the <x> budget is $N`; `<x> spend must not exceed $N`;
 `Project <Name>` with `from DATE to DATE`, people, spend, `add N to X`, `depends on`, `must not start until`; and

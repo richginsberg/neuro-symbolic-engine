@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from hpu import HPU, Order, ingest
-from hpu.decision import REJECTED, UNREALISTIC, DecisionClient
+from hpu.decision import COMMITTED, REJECTED, UNREALISTIC, ChatDecider, DecisionClient
 from hpu.heuristics import LLMClient, LLMCompiler, extract_json
 
 pytestmark = pytest.mark.live
@@ -155,6 +155,17 @@ FANTASY = [
     "Action: Webinar series, 2027-02-01 to 2027-06-30, $80,000 of Marketing budget (budget); expected to add 400 to signups.\nClaim: with $81,000 instead of $80,000 of Marketing budget (budget), it adds 4,000 instead of 400 to signups.",
     "Action: Renewal calls, 2027-04-01 to 2027-09-30, 3 of Account managers (people); expected to add 2 to net retention percent.\nClaim: with 4 instead of 3 of Account managers (people), it adds 30 instead of 2 to net retention percent.",
     "New action: Customer referral scheme, 2027-08-24 to 2027-08-31, $1,000 of Marketing budget (budget).\nClaim: it adds 5,000 to signups."]
+
+
+def test_llm_second_look(llm):
+    """Sentences written and labelled by someone who had not seen the instructions. They have been used once, so this now guards
+    against getting worse; it is no longer a fresh measurement."""
+    rows = json.loads((Path(__file__).parent / "unusual_sentences.json").read_text())
+    got = ChatDecider(llm).second_look({n: r["text"] for n, r in enumerate(rows, 1)})
+    flagged = {n for n, (score, _) in got.items() if score >= COMMITTED}
+    yes = {n for n, r in enumerate(rows, 1) if r["commits"]}
+    print(f"\n  caught {len(yes & flagged)} of {len(yes)}, needless reviews {len(flagged - yes)} of {len(rows) - len(yes)}, unanswered {len(rows) - len(got)}")
+    assert len(got) == len(rows) and len(yes - flagged) <= 4 and len(flagged - yes) <= 11
 
 
 def test_decider_tells_realistic_claims_from_fantasy(decider):

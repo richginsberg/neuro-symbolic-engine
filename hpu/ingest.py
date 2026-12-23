@@ -194,7 +194,7 @@ class CompressionReport:
         """Discards that rest on word patterns or the extracting model alone: nothing in the graph, no person and no decision model backs them."""
         asked = (self.second_opinion or {}).get("scores", {})
         return [d.sentence for d in self.discards if str(d.sentence) not in asked
-                and not d.reason.startswith(("restates", "superseded", "dismissed by a person"))]
+                and not _in_graph(d, self.backend) and d.sentence not in {x["sentence"] for x in self.decisions}]
 
     def by_category(self) -> dict[str, int]:
         return {c: sum(d.category == c for d in self.discards) for c in CATEGORIES}
@@ -569,16 +569,12 @@ def _leaves(value: Any) -> set[Any]:
 
 
 def account(text: str, sentences: list[Sentence], year: int, doc: dict[str, Any], provenance: dict[str, list[int]],
-            discards: list[Discard], inferred: list[str], backend: str, dismiss: frozenset[int] = frozenset(),
-            decider: Any = None) -> Ingested:
+            discards: list[Discard], inferred: list[str], backend: str) -> Ingested:
     hpu = HPU.from_document(doc)  # raises OntologyError if anything is malformed
     doc = slim(hpu.store.to_document())
     compiled = sorted({n for where in provenance.values() for n in where})
     known = {d.sentence for d in discards} | set(compiled)
     review = [Discard(s.n, "review", why_review(s.text), s.text) for s in sentences if s.n not in known]
-    opinion = None
-    if decider is not None:
-        opinion, discards, review = _second_opinion(decider, discards, review)
     missing, missing_from = [], []
     for n in compiled:
         ids = {i for i, where in provenance.items() if n in where}
@@ -588,22 +584,33 @@ def account(text: str, sentences: list[Sentence], year: int, doc: dict[str, Any]
             missing.append(f"{v} from sentence {n}: {sentences[n - 1].text}")
             missing_from.append(n)
     raw, packed = text.encode(), canonical(doc).encode()
-    result = Ingested(doc, CompressionReport(
+    return Ingested(doc, CompressionReport(
         len(raw), len(packed), len(canonical(pack(doc)).encode()), len(gzip.compress(raw, mtime=0)), len(gzip.compress(packed, mtime=0)), len(text.split()),
         len(sentences), len(compiled), len(doc["nodes"]), len(doc["edges"]), inferred,
-        sorted(discards, key=lambda d: d.sentence), review, missing, provenance, backend, missing_from, [], opinion), sentences)
-    return result.dismiss(dismiss) if dismiss else result
+        sorted(discards, key=lambda d: d.sentence), review, missing, provenance, backend, missing_from), sentences)
 
 
-def _second_opinion(decider: Any, discards: list[Discard], review: list[Discard]) -> tuple[dict, list[Discard], list[Discard]]:
+def _in_graph(d: Discard, backend: str) -> bool:
+    """Was this discard checked against the graph? Only the built-in reader does that. A model can write anything as its reason."""
+    return backend == "patterns" and d.reason.startswith(("restates", "superseded"))
+
+
+def _second_opinion(decider: Any, discards: list[Discard], review: list[Discard], backend: str) -> tuple[dict, list[Discard], list[Discard]]:
     """Ask a decision model whether each discard is really a commitment. It can only send sentences to review,
     never clear one: for those already there, its answer is shown to the person who decides."""
-    sure = lambda d: d.reason.startswith(("restates", "superseded"))  # checked against the graph already
-    scores = {d.sentence: round(decider.probability(d.text, COMMITS), 4) for d in discards + review if not sure(d)}
+    ask = {d.sentence: d.text for d in sorted(discards + review, key=lambda d: d.sentence) if not _in_graph(d, backend)}
+    if hasattr(decider, "second_look"):
+        looks = decider.second_look(ask)
+        said = {n: "second look: " + (("" if p == 1 else "may commit to something: " if p else "no commitment: ") + why if why
+                                      else ("a commitment" if p == 1 else "may be a commitment" if p else "no commitment")) for n, (p, why) in looks.items()}
+        scores = {n: p for n, (p, _) in looks.items()}
+    else:
+        scores = {n: round(decider.probability(text, COMMITS), 4) for n, text in ask.items()}
+        said = {n: f"decision model: {p:.0%} likely a commitment" for n, p in scores.items()}
     lost = [d for d in discards if scores.get(d.sentence, 0) >= COMMITTED]
     kept = [d for d in discards if d not in lost]
-    review = [Discard(d.sentence, "review", f"{d.reason}; decision model: {scores[d.sentence]:.0%} likely a commitment", d.text) for d in review]
-    review += [Discard(d.sentence, "review", f"decision model: {scores[d.sentence]:.0%} likely a commitment (was {d.category}: {d.reason})", d.text)
+    review = [Discard(d.sentence, "review", "; ".join(filter(None, (d.reason, said.get(d.sentence)))), d.text) for d in review]
+    review += [Discard(d.sentence, "review", f"{said[d.sentence]} (was {d.category}: {d.reason})", d.text)
                for d in lost]
     return ({"threshold": COMMITTED, "scores": {str(n): p for n, p in sorted(scores.items())}, "flagged": sorted(d.sentence for d in lost)},
             kept, sorted(review, key=lambda d: d.sentence))
@@ -614,22 +621,28 @@ def ingest(source: str | Path, client: Any = None, rounds: int = 3, dismiss: Any
     A string without a line break is a path, so use ingest_text for text from outside.
     With `client` (anything with complete(system, user)), a model does the extraction.
     `dismiss` lists the numbers of sentences under review that a person has judged not to matter.
-    `decider` (anything with probability(text, question)) gives a second opinion on every discard."""
+    `decider` (anything with probability(text, question), or a ChatDecider) gives a second opinion on every discard."""
     text = source if isinstance(source, str) and "\n" in source else Path(source).read_text()
     return ingest_text(text, client, rounds, dismiss, decider)
 
 
 def ingest_text(text: str, client: Any = None, rounds: int = 3, dismiss: Any = (), decider: Any = None) -> Ingested:
     """Like `ingest`, but the argument is always the memo itself. This never opens a file."""
+    result = _with_patterns(text) if client is None else _with_model(text, client, rounds)
+    if decider is not None:
+        r = result.report
+        r.second_opinion, r.discards, r.review = _second_opinion(decider, r.discards, r.review, r.backend)
     dismiss = frozenset(dismiss)
-    if client is not None:
-        return _with_model(text, client, rounds, dismiss, decider)
+    return result.dismiss(dismiss) if dismiss else result
+
+
+def _with_patterns(text: str) -> Ingested:
     x = Extractor(text).run()
     if not any(n["node"] == "Objective" for n in x.nodes.values()):
         raise IngestError("no objective found; the extractor looks for 'committed to growing X from A to B by DATE'")
     doc = {"meta": {"as_of": x.as_of} if x.as_of else {}, "nodes": list(x.nodes.values()),
            "edges": [[a, k, b, attrs] for (a, k, b), attrs in x.edges.items()]}
-    return account(text, x.sentences, x.year, doc, x.from_, list(x.discards.values()), x.inferred, "patterns", dismiss, decider)
+    return account(text, x.sentences, x.year, doc, x.from_, list(x.discards.values()), x.inferred, "patterns")
 
 
 def _excused(d: Discard, graph: set[Any], year: int) -> bool:
@@ -645,7 +658,7 @@ def _excused(d: Discard, graph: set[Any], year: int) -> bool:
     return d.category == "zero_value" and bool(figures) and figures <= graph
 
 
-def _with_model(text: str, client: Any, rounds: int, dismiss: frozenset[int] = frozenset(), decider: Any = None) -> Ingested:
+def _with_model(text: str, client: Any, rounds: int) -> Ingested:
     sentences, header = split(text)
     year = re.search(r"\b(20\d\d)\b", header.get("Date", text))
     system = ("Compile the numbered sentences into a typed plan graph. Reply with only one JSON object: "
@@ -680,9 +693,7 @@ def _with_model(text: str, client: Any, rounds: int, dismiss: frozenset[int] = f
             y = int(year[1]) if year else dt.date.today().year
             graph = _leaves([doc["nodes"], doc["edges"]])
             excused = [d for d in discards if _excused(d, graph, y)]  # the rest go to review
-            return account(text, sentences, y, doc, where, excused, [], "llm", dismiss, decider)
-        except DismissError:
-            raise
+            return account(text, sentences, y, doc, where, excused, [], "llm")
         except (ValueError, KeyError, TypeError, IndexError, StoreError) as err:
             last = str(err) or repr(err)
             # With its own answer in view the model mends it. Without, it starts again and forgets what was mended before.

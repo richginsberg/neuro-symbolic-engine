@@ -13,7 +13,7 @@ from .heuristics import (Context, HeuristicProposer, LLMCompiler, Proposal, Temp
                          Verdict, detach, suggest)
 from .impact import Engine, ImpactReport, build_findings, problem_keys, rank_risks
 from .router import Order, RepairReport, Router, classify, subgraph_bits, telemetry
-from .review import dismiss, open_sentences
+from .review import dismiss, open_sentences, reopen
 from .rules import RULES, Reader, overlay, read_heuristics
 from .search import check_weights
 from .storage import ConflictError, SQLiteStorage, Storage
@@ -143,14 +143,21 @@ class HPU:
 
     def dismiss(self, sentences: Any, note: str = "") -> dict[str, Any]:
         """Settle memo sentences left open when the plan was saved. Logged like an edit; returns the log entry."""
+        return self._decide(dismiss, "dismiss memo sentences", sentences, note)
+
+    def reopen(self, sentences: Any, note: str = "") -> dict[str, Any]:
+        """Send discarded memo sentences back to review. Logged like `dismiss`, which can settle them again."""
+        return self._decide(reopen, "send back memo sentences", sentences, note)
+
+    def _decide(self, decide: Callable, what: str, sentences: Any, note: str) -> dict[str, Any]:
         if not self.ingestion:
             raise StoreError("this plan did not come from a memo")
         chosen = sorted(set(sentences))
         if not chosen:
             raise StoreError("no sentences given")
-        self.ingestion = dismiss(self.ingestion, chosen, self.actor, note)
+        self.ingestion = decide(self.ingestion, chosen, self.actor, note)
         empty = {"nodes": {}, "edges": {}, "meta": {}}
-        return self.store.append_log("review", f"dismiss memo sentences {', '.join(map(str, chosen))}" + (f": {note}" if note else ""), [],
+        return self.store.append_log("review", f"{what} {', '.join(map(str, chosen))}" + (f": {note}" if note else ""), [],
                                      {"before": empty, "after": empty}, [], _now(), actor=self.actor)
 
     # ---- execution ------------------------------------------------------------------------------
@@ -320,7 +327,7 @@ class HPU:
         if entry is None:
             raise StoreError(f"no change {change_id!r} in the history")
         if entry["kind"] == "review":
-            raise StoreError(f"{entry['id']} settled memo sentences and changed no part of the plan")
+            raise StoreError(f"{entry['id']} was about memo sentences and changed no part of the plan")
         if entry["kind"] == "heuristics":
             raise StoreError(f"{entry['id']} changed the heuristics, not the plan; use reset_heuristics or load the old record")
         after, store = entry["after"], self.store
