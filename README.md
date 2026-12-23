@@ -93,7 +93,10 @@ Nothing is applied until you pass the change to `hpu.adopt(12, draft.change)`; r
 
 Memos seldom say which work serves which goal. `hpu.loose_work()` lists the actions that serve none, with the goal the plan itself points to where there is
 one, `hpu.suggest_links(client)` asks a model about them, and `hpu.connect({"A3": "O1"})` makes the links a person agrees with. A link never carries a figure
-for how much the work adds, so it cannot make a measured goal look covered.
+for how much the work adds, so it cannot make a measured goal look covered. `hpu.connect({}, ["A9"])` records that work such as reporting needs no goal.
+
+`hpu.estimate("O1", {"A3": 1_500_000})` records what a person thinks an action adds, and `hpu.coverage("O1")` compares the total with what the goal still
+needs. Estimates stay marked: `firm` is the total without them.
 
 The default extractor is a pattern parser for this kind of English, not general language understanding. It expects:
 `committed to growing X from A to B by DATE`; `we have N <team>`; `the <x> budget is $N`; `<x> spend must not exceed $N`;

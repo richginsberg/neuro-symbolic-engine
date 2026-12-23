@@ -6,7 +6,7 @@ import json
 import time
 from dataclasses import asdict
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 from . import compiler
 from .heuristics import (Context, HeuristicProposer, LLMCompiler, Proposal, TemplateProposer,
@@ -165,10 +165,21 @@ class HPU:
         from .linking import suggest
         return suggest(self, client, rounds)
 
-    def connect(self, links: dict[str, str]) -> ImpactReport:
-        """Make each of these actions serve a goal: {action: goal}. The links carry no figure for how much the work adds."""
+    def connect(self, links: dict[str, str], standalone: Iterable[str] = ()) -> ImpactReport:
+        """Make each of these actions serve a goal: {action: goal}. The links carry no figure for how much the work adds.
+        Actions in `standalone` are fine without a goal."""
         from .linking import connect
-        return self.apply(connect(self, links))
+        return self.apply(connect(self, links, standalone))
+
+    def coverage(self, goal: str) -> dict[str, Any]:
+        """What the work behind a goal adds, against what it still needs, and which of it is only estimated."""
+        from .linking import coverage
+        return coverage(self, goal)
+
+    def estimate(self, goal: str, figures: dict[str, float | None]) -> ImpactReport:
+        """Record estimates of what actions add to a goal: {action: figure, or None for no figure}."""
+        from .linking import estimate
+        return self.apply(estimate(self, goal, figures))
 
     def adopt(self, sentence: int, change: Any, note: str = "") -> ImpactReport:
         """Apply a change that adds an open memo sentence to the plan, and record that the sentence is in it. Like any edit it may bring

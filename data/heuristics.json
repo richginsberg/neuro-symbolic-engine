@@ -101,7 +101,7 @@
   {"id": "A-ALIGNMENT", "kind": "evaluate", "target_type": "Action", "salience": 40, "certainty": 0.9,
    "when": ["get(self, 'status') != 'done'", {"let": {"targets": "out(self, 'supports')"}}, {"let": {"goals": "[o for o in targets if active(o)]"}}],
    "then": [
-     {"when": ["not goals"], "level": "stale",
+     {"when": ["not goals and not get(self, 'standalone')"], "level": "stale",
       "message": "supports no active objective{' (' + join(targets) + ' no longer active)' if targets else ''}",
       "data": {"orphan": true}, "suggest": "retire {self}, or link it to an active objective"},
      {"when": ["goals", {"let": {"due": "get(self, 'due_date')", "deadline": "max([get(o, 'deadline') for o in goals])"}}, "due > deadline",
@@ -136,7 +136,7 @@
    "then": {"fact": "doubt", "evidence": "-1", "because": "already under way"}},
 
   {"id": "P-ORPHAN", "kind": "evaluate", "target_type": "Plan", "salience": 60,
-   "when": ["get(self, 'status') not in ['done', 'cancelled'] and not any([active(o) for o in inn(self, 'decomposed_into')])"],
+   "when": ["get(self, 'status') not in ['done', 'cancelled'] and not any([active(o) for o in inn(self, 'decomposed_into')])", "not any([alive(a) for a in out(self, 'decomposed_into')]) or not all([get(a, 'standalone') for a in out(self, 'decomposed_into') if alive(a)])"],
    "then": {"level": "stale", "message": "serves no active objective", "data": {"orphan": true},
             "suggest": "retire {self}, or link it to an active objective"}},
   {"id": "P-ASSUMPTION", "kind": "evaluate", "target_type": "Plan", "salience": 80,

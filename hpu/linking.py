@@ -6,10 +6,12 @@ work cannot make a measured goal look covered."""
 from __future__ import annotations
 
 import json
+import math
 import re
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Iterable
 
 from .compiler import CompileError
+from .rules import progress
 from .store import Change, Op
 
 if TYPE_CHECKING:
@@ -46,9 +48,10 @@ def _goals(hpu: "HPU") -> list[str]:
 
 
 def loose(hpu: "HPU") -> list[str]:
-    """Unfinished actions that serve no active goal."""
+    """Unfinished actions that serve no active goal, unless a person said that is fine."""
     store, goals = hpu.store, set(_goals(hpu))
-    return [a for a in store.ids("Action") if store.node(a)["fields"]["status"] not in ("done", "invalidated") and not {o for o, _ in store.out(a, "supports")} & goals]
+    return [a for a in store.ids("Action") if store.node(a)["fields"]["status"] not in ("done", "invalidated") and not store.node(a)["fields"].get("standalone")
+            and not {o for o, _ in store.out(a, "supports")} & goals]
 
 
 def hints(hpu: "HPU") -> dict[str, dict[str, str]]:
@@ -116,11 +119,15 @@ def suggest(hpu: "HPU", client: Any, rounds: int = 2) -> dict[str, dict[str, Any
     return found
 
 
-def connect(hpu: "HPU", links: dict[str, str]) -> Change:
-    """The change that makes each of these loose actions serve its goal, with a plan of that goal around it."""
+def connect(hpu: "HPU", links: dict[str, str], standalone: Iterable[str] = ()) -> Change:
+    """The change that makes each of these loose actions serve its goal, with a plan of that goal around it. Those in `standalone` need no goal."""
     store, open_, goals = hpu.store, set(loose(hpu)), set(_goals(hpu))
-    if not links:
+    alone = list(dict.fromkeys(standalone))
+    if not links and not alone:
         raise CompileError("no links given")
+    for a in alone:
+        if a not in open_ or a in links:
+            raise CompileError(f"{a} is not loose work, or is also given a goal")
     for a, o in links.items():
         if a not in open_ or o not in goals:
             raise CompileError(f"cannot connect {a} to {o}: it takes work that serves no goal yet, and an active goal")
@@ -130,13 +137,55 @@ def connect(hpu: "HPU", links: dict[str, str]) -> Change:
         ops.append(Op("add_edge" if store.edge(a, "supports", o) is None else "set_edge", a, "supports", o, {}))
         plans = [p for p, _ in store.inn(a, "decomposed_into") if not store.node(p)["retired"]]
         if not plans:
+            name = f"Work for: {store.node(o)['fields']['statement']}"
+            if o not in fresh and (made := [p for p, _ in store.out(o, "decomposed_into") if store.node(p)["fields"]["name"] == name and not store.node(p)["retired"]]):
+                fresh[o] = made[0]  # the group an earlier round made
             if o not in fresh:
                 fresh[o] = store.next_id("Plan", fresh.values())
-                ops.append(Op("add_node", fresh[o], "Plan", values={"name": f"Work for: {store.node(o)['fields']['statement']}"}))
+                ops.append(Op("add_node", fresh[o], "Plan", values={"name": name}))
             plans = [fresh[o]]
             ops.append(Op("add_edge", fresh[o], "decomposed_into", a))
         if not any((o, p) in joined for p in plans):
             goal = store.node(o)["fields"]
             joined.add((o, plans[0]))
             ops.append(Op("add_edge", o, "decomposed_into", plans[0], {"planned_target": goal["target_value"], "planned_deadline": goal["deadline"]}))
-    return Change("connect work to goals: " + ", ".join(f"{a} to {o}" for a, o in links.items()), ops)
+    ops += [Op("set", a, values={"standalone": True}) for a in alone]
+    said = ["connect work to goals: " + ", ".join(f"{a} to {o}" for a, o in links.items())] if links else []
+    return Change("; ".join(said + ([f"no goal needed for {', '.join(alone)}"] if alone else [])), ops)
+
+
+def coverage(hpu: "HPU", goal: str) -> dict[str, Any]:
+    """What the work behind a goal adds, and which of it counts. `firm` leaves out the estimates; `needed` is None for a goal without a metric."""
+    r, by = hpu.reader(), hpu.store.node(goal)["fields"]["deadline"]
+    need, work = progress(r, goal), []
+    for a, e in hpu.store.inn(goal, "supports"):
+        if hpu.store.node(a)["retired"]:
+            continue
+        why = ("done" if e.get("realized") else "problem" if r.state(a) != "ok" else "late" if hpu.store.node(a)["fields"]["due_date"] > by else None)
+        work.append({"id": a, "contribution": e.get("contribution"), "estimated": bool(e.get("estimated")), "counts": why is None, "why": why})
+    total = lambda some: round(math.fsum(w["contribution"] or 0 for w in work if w["counts"] and some(w)), 6)
+    metric = hpu.store.node(need["metric"])["fields"] if need else {}
+    return {"metric": metric.get("name"), "unit": metric.get("unit"), "needed": need and round(need["needed"], 6), "planned": total(lambda w: True),
+            "firm": total(lambda w: not w["estimated"]), "work": work}
+
+
+def estimate(hpu: "HPU", goal: str, figures: dict[str, float | None]) -> Change:
+    """The change that records a person's estimate of what each action adds to the goal, in the unit of its metric. None takes the figure away."""
+    store, ops, said = hpu.store, [], []
+    if goal not in _goals(hpu) or progress(hpu.reader(), goal) is None:
+        raise CompileError(f"{goal} is not an active goal with a metric")
+    for a, v in figures.items():
+        edge = store.edge(a, "supports", goal)
+        if edge is None or store.node(a)["retired"]:
+            raise CompileError(f"{a} does not support {goal}")
+        if v == edge.get("contribution"):
+            continue
+        if v is None:
+            kept = {k: x for k, x in edge.items() if k not in ("contribution", "estimated")}
+            ops += [Op("remove_edge", a, "supports", goal), Op("add_edge", a, "supports", goal, kept)]
+        else:
+            ops.append(Op("set_edge", a, "supports", goal, {"contribution": v, "estimated": True}))
+        said.append(f"{a} {'no figure' if v is None else format(v, ',')}")
+    if not ops:
+        raise CompileError("nothing to change")
+    return Change(f"estimate what work adds to {goal}: {', '.join(said)}", ops)

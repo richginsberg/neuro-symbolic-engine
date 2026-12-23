@@ -2,7 +2,9 @@ import json
 
 import pytest
 
-from hpu import HPU, CompileError, LinkError
+from hpu import HPU, Change, CompileError, LinkError, Op
+from hpu.heuristics import _schema_text
+from hpu.ingest import Sentence, _mark_estimates
 from hpu.linking import complete
 from hpu.rules import data_file
 
@@ -73,3 +75,52 @@ def test_links_a_plan_implies_are_completed():
     s = HPU.from_document(d).store
     assert [p for p, _ in s.out("O2", "decomposed_into")] == ["P2", "P3"] and [a for a, _ in s.out("P3", "decomposed_into")] == ["A4"]
     assert complete(d) == []
+
+
+def test_later_work_joins_the_group_made_before(hpu):
+    hpu.apply(Change("x", [Op("add_node", "A5", "Action", values={"description": "More", "start_date": "2027-01-08", "due_date": "2027-03-31"})]))
+    hpu.connect({"A4": "O2"})
+    hpu.connect({"A5": "O2"})
+    assert [(p, [a for a, _ in hpu.store.out(p, "decomposed_into")]) for p, _ in hpu.store.out("O2", "decomposed_into")] == [("P3", ["A4", "A5"])]
+
+
+def test_estimates_can_cover_a_goal_and_stay_marked(hpu):
+    hpu.apply(Change("x", [Op("set", "A1", values={"start_date": "2027-04-01", "due_date": "2027-05-31"})]))
+    hpu.connect({"A2": "O1"}, ["A3"])  # A1 waits for A3, so it only counts once A3 is settled
+    assert hpu.coverage("O1") | {"work": 0} == {"metric": "m", "unit": "x", "needed": 9, "planned": 0, "firm": 0, "work": 0}
+    r = hpu.estimate("O1", {"A1": 5, "A2": 4.5})
+    c = hpu.coverage("O1")
+    assert r.summary == "estimate what work adds to O1: A1 5, A2 4.5" and (c["planned"], c["firm"]) == (9.5, 0) and all(w["estimated"] and w["counts"] for w in c["work"])
+    assert not [f for f in hpu.status().uncovered if f["subject"] == "O1"]
+    hpu.estimate("O1", {"A1": None, "A2": 4.5})
+    assert hpu.store.edge("A1", "supports", "O1") == {} and hpu.coverage("O1")["planned"] == 4.5 and hpu.verify()
+    hpu.apply(Change("x", [Op("set", "A2", values={"due_date": "2028-01-31"})]))
+    assert [(w["id"], w["counts"]) for w in hpu.coverage("O1")["work"]] == [("A1", True), ("A2", False)] and hpu.coverage("O1")["planned"] == 0
+
+
+@pytest.mark.parametrize("goal, figures", [("O1", {}), ("O1", {"A2": 3}), ("O2", {"A1": 3}), ("P1", {"A1": 3}), ("O1", {"A1": None}), ("O1", {"A1": -1})])
+def test_estimates_that_make_no_sense(hpu, goal, figures):
+    with pytest.raises(ValueError):
+        hpu.estimate(goal, figures)
+    assert hpu.head == 0
+
+
+def test_work_that_needs_no_goal(hpu):
+    r = hpu.connect({"A2": "O1"}, ["A3", "A4"])
+    assert r.summary == "connect work to goals: A2 to O1; no goal needed for A3, A4" and hpu.loose_work() == {} and hpu.verify()
+    assert not hpu.status().orphans  # nor does P2, whose only work is A3, need one
+    hpu.rollback(r.change_id)
+    assert set(hpu.loose_work()) == {"A2", "A3", "A4"}
+    for links, alone in (({}, []), ({"A2": "O1"}, ["A2"]), ({}, ["A1"])):
+        with pytest.raises(CompileError):
+            hpu.connect(links, alone)
+
+
+def test_a_figure_the_memo_does_not_state_is_marked():
+    d = {"edges": [["A1", "supports", "O1", {"contribution": 3}], ["A2", "supports", "O1", {"contribution": 25, "estimated": False}], ["A3", "supports", "O1", {}]]}
+    _mark_estimates(d, {"A1": [1], "A2": [2]}, [Sentence(1, "", 1, "Open three clinics by June."), Sentence(2, "", 1, "Raise it from 35% to 60%.")], 2027)
+    assert [e[3] for e in d["edges"]] == [{"contribution": 3}, {"contribution": 25, "estimated": True}, {}]
+
+
+def test_models_are_not_told_of_marks_only_people_make():
+    assert "standalone" not in _schema_text() and "estimated" not in _schema_text()

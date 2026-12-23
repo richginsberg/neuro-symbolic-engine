@@ -760,6 +760,17 @@ def _spent_once(doc: dict[str, Any]) -> list[str]:
     return [f"left out that {', '.join(actions)} each use all of {b}" for b, actions in users.items()]
 
 
+def _mark_estimates(doc: dict[str, Any], where: dict[str, list[int]], sentences: list[Sentence], year: int) -> None:
+    """Mark each contribution that the action's own sentences do not state: the model worked it out."""
+    for a, kind, _, *attrs in doc["edges"]:
+        if kind == "supports" and attrs and "contribution" in attrs[0]:
+            said = " ".join(sentences[i - 1].text for i in where.get(a, []))
+            stated = _figures(said, year) | {NUMBERS[w] for w in re.findall(r"[a-z]+", said.lower()) if w in NUMBERS}
+            attrs[0].pop("estimated", None)
+            if attrs[0]["contribution"] not in stated:
+                attrs[0]["estimated"] = True
+
+
 def _with_model(text: str, client: Any, rounds: int) -> Ingested:
     sentences, header = split(text)
     year = re.search(r"\b(20\d\d)\b", header.get("Date", text))
@@ -798,6 +809,7 @@ def _with_model(text: str, client: Any, rounds: int) -> Ingested:
             y = int(year[1]) if year else dt.date.today().year
             refused = _checked_rules(doc, where, sentences, y)
             inferred = _spent_once(doc) + complete(doc)
+            _mark_estimates(doc, where, sentences, y)
             open_rules = {n for _, source, _ in refused for n in source}
             graph = _leaves([doc["nodes"], doc["edges"]])
             excused = [d for d in discards if d.sentence not in open_rules and _excused(d, graph, y)]  # the rest go to review

@@ -79,6 +79,7 @@ class Action:
     owner: str = _f("str", None)
     status: str = _f("enum", "planned", ("planned", "in_progress", "done", "invalidated", "stale"))
     preconditions: list = _f("exprs", [])
+    standalone: bool = _f("bool", False)  # a person decided it needs no goal, such as reporting
 
 
 @dataclass
@@ -126,6 +127,7 @@ ID_PREFIX = {"Intent": "I", "Strategy": "S", "Objective": "O", "Plan": "P", "Act
              "Assumption": "H"}
 
 ANY = tuple(NODE_TYPES)
+PEOPLE_ONLY = {"standalone", "estimated"}  # fields that record a person's judgement: models are not told of them
 # edge type -> (allowed (source, target) pairs, {attr: (kind, required)})
 EDGE_TYPES: dict[str, tuple[set[tuple[str, str]], dict[str, tuple[str, bool]]]] = {
     "realizes": ({("Strategy", "Intent")}, {}),
@@ -139,8 +141,9 @@ EDGE_TYPES: dict[str, tuple[set[tuple[str, str]], dict[str, tuple[str, bool]]]] 
     "consumes": ({("Action", "Resource")}, {"amount": ("amount", True)}),
     # contribution: planned movement toward the target, in metric units, always positive.
     # realized: already included in the metric's current_value, so not counted again.
+    # estimated: the contribution is somebody's estimate, or was worked out, rather than stated in the plan's source.
     "supports": ({("Action", "Objective")},
-                 {"contribution": ("amount", False), "realized": ("bool", False)}),
+                 {"contribution": ("amount", False), "realized": ("bool", False), "estimated": ("bool", False)}),
     "assumes": ({("Plan", "Assumption")}, {}),
 }
 

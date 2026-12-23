@@ -17,7 +17,7 @@ from dataclasses import MISSING, asdict, dataclass, field
 from typing import Any, Callable
 
 from .compiler import CompileError, compile_json
-from .ontology import EDGE_TYPES, NODE_TYPES, schema
+from .ontology import EDGE_TYPES, NODE_TYPES, PEOPLE_ONLY, schema
 from .rules import Reader, Rule
 from .store import Change, Op
 
@@ -176,10 +176,10 @@ def extract_json(text: str) -> Any:
 def _schema_text() -> str:
     nodes = "\n".join(f"  {t}: " + ", ".join(
         f"{k}{'*' if f.default is MISSING and f.default_factory is MISSING else ''}:{'|'.join(f.metadata['enum']) or f.metadata['kind']}"
-        for k, f in schema(t).items())
+        for k, f in schema(t).items() if k not in PEOPLE_ONLY)
         for t in NODE_TYPES)
     edges = "\n".join(f"  {t}: " + ", ".join(sorted(f"{a}->{b}" for a, b in pairs))
-                      + (f"  attributes: {', '.join(a + '*' * required for a, (_, required) in attrs.items())}" if attrs else "")
+                      + (f"  attributes: {', '.join(a + '*' * required for a, (_, required) in attrs.items() if a not in PEOPLE_ONLY)}" if attrs else "")
                       for t, (pairs, attrs) in EDGE_TYPES.items())
     return (f"* marks what is required.\nNode types and fields:\n{nodes}\nEdge types:\n{edges}\n"
             'An op is {"op": "add_node|set|retire|add_edge|set_edge|remove_edge", "id": node or source id, '
