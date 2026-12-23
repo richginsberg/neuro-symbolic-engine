@@ -73,6 +73,8 @@ def hints(hpu: "HPU") -> dict[str, dict[str, str]]:
             if len(under) == 1:
                 (goal, p), = under.items()
                 out[a] = {"goal": goal, "why": f"its plan {p} is part of {goal}"}
+        if a not in out and (guess := (hpu.ingestion or {}).get("guessed", {}).get(a)) and guess["goal"] in goals:
+            out[a] = dict(guess)
     return out
 
 

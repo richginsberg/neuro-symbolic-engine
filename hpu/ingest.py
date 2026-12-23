@@ -25,6 +25,7 @@ from .expr import Term, parse
 from .heuristics import _schema_text, extract_json
 from .linking import complete
 from .ontology import EDGE_TYPES, schema
+from .steady import settle as steady, swapped, tidy
 from .review import DismissError, IngestError, dismiss as settle
 from .store import StoreError, canonical
 
@@ -246,6 +247,7 @@ class CompressionReport:
     backend: str = "patterns"
     missing_from: list[int] = field(default_factory=list)  # the sentence each of those figures is in, in the same order
     decisions: list[dict[str, Any]] = field(default_factory=list)  # who settled which sentence, when and why
+    guessed: dict[str, dict[str, str]] = field(default_factory=dict)  # work -> the goal a model guessed for it, for a person to confirm
     second_opinion: dict[str, Any] | None = None  # the decision model's probability for each sentence it was asked about
 
     @property
@@ -760,12 +762,16 @@ def _spent_once(doc: dict[str, Any]) -> list[str]:
     return [f"left out that {', '.join(actions)} each use all of {b}" for b, actions in users.items()]
 
 
+def _said(text: str, year: int) -> set[Any]:
+    """The dates and amounts in a text, counting numbers written as words."""
+    return _figures(text, year) | {NUMBERS[w] for w in re.findall(r"[a-z]+", text.lower()) if w in NUMBERS}
+
+
 def _mark_estimates(doc: dict[str, Any], where: dict[str, list[int]], sentences: list[Sentence], year: int) -> None:
     """Mark each contribution that the action's own sentences do not state: the model worked it out."""
     for a, kind, _, *attrs in doc["edges"]:
         if kind == "supports" and attrs and "contribution" in attrs[0]:
-            said = " ".join(sentences[i - 1].text for i in where.get(a, []))
-            stated = _figures(said, year) | {NUMBERS[w] for w in re.findall(r"[a-z]+", said.lower()) if w in NUMBERS}
+            stated = _said(" ".join(sentences[i - 1].text for i in where.get(a, [])), year)
             attrs[0].pop("estimated", None)
             if attrs[0]["contribution"] not in stated:
                 attrs[0]["estimated"] = True
@@ -793,7 +799,7 @@ def _with_model(text: str, client: Any, rounds: int) -> Ingested:
               "the plan does not measure, or a period to avoid, is never a Constraint with some other limit. It is an Assumption in the memo's words, "
               'with edge ["P1", "assumes", "H1", {}] from the plan it bears on.\n' + _schema_text())
     task, feedback, last = "\n".join(f"[{s.n}] {s.text}" for s in sentences), "", ""
-    for _ in range(rounds):
+    for turn in range(rounds):
         answer = client.complete(system, f"{canonical(header)}\n{task}{feedback}")
         try:
             raw = extract_json(answer)
@@ -807,13 +813,23 @@ def _with_model(text: str, client: Any, rounds: int) -> Ingested:
                 raise IngestError("unknown category or sentence number")
             doc = {"meta": raw.get("meta") or {}, "nodes": raw["nodes"], "edges": raw.get("edges", [])}
             y = int(year[1]) if year else dt.date.today().year
+            tidy(doc)
             refused = _checked_rules(doc, where, sentences, y)
-            inferred = _spent_once(doc) + complete(doc)
+            for o, m, other in swapped(doc, where):
+                if turn < rounds - 1:
+                    raise IngestError(f"{o} is measured by {m}, but {m} comes from the sentences of {other}. Give each objective a Metric of its own, with the current_value its own sentences state")
+                doc["edges"] = [[other, *e[1:]] if e[:3] == [o, "measured_by", m] else e for e in doc["edges"]]
+            facts = lambda ns: _said(" ".join(s.text for s in sentences if not ns or s.n in ns), y)
+            inferred = _spent_once(doc)
+            settled, guessed = steady(doc, where, sentences, facts)
+            inferred += settled + complete(doc)
             _mark_estimates(doc, where, sentences, y)
             open_rules = {n for _, source, _ in refused for n in source}
             graph = _leaves([doc["nodes"], doc["edges"]])
             excused = [d for d in discards if d.sentence not in open_rules and _excused(d, graph, y)]  # the rest go to review
-            return account(text, sentences, y, doc, where, excused, inferred, "llm", refused)
+            result = account(text, sentences, y, doc, where, excused, inferred, "llm", refused)
+            result.report.guessed = guessed
+            return result
         except (ValueError, KeyError, TypeError, IndexError, StoreError) as err:
             last = str(err) or repr(err)
             # With its own answer in view the model mends it. Without, it starts again and forgets what was mended before.

@@ -459,4 +459,5 @@ def test_one_budget_is_not_spent_twice_over():
         r = ingest(TEXT, Scripted(json.dumps({**graph, "edges": [[f"A{i}", "consumes", "R1", {"amount": x}] for i, x in enumerate(amounts, 1)]})))
         return [e[3]["amount"] for e in r.document["edges"]], r.report.inferred
     assert uses(5000, 5000) == ([], ["left out that A1, A2 each use all of R1"])
-    assert uses(5000) == ([5000], []) and uses(3000, 3000) == ([3000, 3000], [])  # one that uses it all, and amounts of their own, stay
+    assert uses(5000) == ([5000], [])  # one that uses it all stays
+    assert uses(3000) == ([], ["left out that A1 uses 3,000 of R1: the memo does not say so"])
