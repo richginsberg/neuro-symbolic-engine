@@ -375,7 +375,7 @@ class HPU:
 
     def repair(self, clients: dict[Order, Any] | None = None, decider: Any = None, **options) -> RepairReport:
         """Clear the hard problems with the lowest sufficient reasoning. Nothing is applied: the plans
-        become the current proposals. Options: order, max_order, focus, top, weights, depth, beam, max_states.
+        become the current proposals. Options: order, max_order, focus, top, weights, concede, depth, beam, max_states.
         `decider` (anything with probability(text, question)) judges what each plan claims."""
         report = Router(self, clients, decider).repair(**options)
         self.proposals, self._proposals_head = report.proposals, len(self.store.log)

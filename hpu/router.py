@@ -264,8 +264,9 @@ class Router:
 
     # ---- repairs ----------------------------------------------------------------------------------------
     def repair(self, order: "Order | str | None" = None, max_order: "Order | str | None" = None,
-               focus: set[str] | None = None, top: int = 3, weights: dict[str, Any] | None = None, **limits) -> RepairReport:
-        """Clear the hard problems. `order` runs exactly one tier; `max_order` caps escalation."""
+               focus: set[str] | None = None, top: int = 3, weights: dict[str, Any] | None = None, concede: bool = True, **limits) -> RepairReport:
+        """Clear the hard problems. `order` runs exactly one tier; `max_order` caps escalation. With `concede=False`, a model's
+        plan that gives up a goal, a limit or work goes back to it: the search finds those without help."""
         hpu, started = self.hpu, time.perf_counter()
         evaluated, reads = hpu.engine.total_evaluated, hpu.engine.total_reads
         only = Order.parse(order) if order is not None else None
@@ -355,6 +356,8 @@ class Router:
                     s = score("", change)
                     if left := sorted(search.focus - set(s.verdict.resolves)):
                         return f"valid, but on its own it leaves {', '.join(left)}{gap(hpu, change, left)}; add the ops that clear it to this same change"
+                    if s.concedes and not concede:
+                        return f"it gives up a goal, a limit or work, which is not wanted here. {more_means(hpu, change.ops)}"
                     if s.utility <= root.utility:
                         return "it gives up more than the problem costs"
                     if self.judge and (doubts := self.judge.doubts(change)):
@@ -369,7 +372,7 @@ class Router:
                     return str(err)
                 changes = [(p.title, hpu.typed(p.change)) for p in found]
                 states = [score(title, c) for title, c in changes if not claims(hpu, c.ops)[0]]
-                good = [s for s in states if s.signature and search.solves(s) and s.utility > root.utility]
+                good = [s for s in states if s.signature and search.solves(s) and s.utility > root.utility and (concede or not s.concedes)]
                 good.sort(key=lambda s: -s.utility)
                 if good:
                     plans[:] = [search._describe(s) for s in good[:top]]

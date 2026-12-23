@@ -150,6 +150,27 @@ def test_models_are_called_only_when_allowed_and_checked(hpu):
     assert orders(r.telemetry) == ["L1_RULES", "L2_GRADED", "L3_SEARCH", "L4_MODEL", "L5_LLM"]
 
 
+def test_a_model_can_be_asked_not_to_give_anything_up(hpu):
+    """Seen from Qwen4-35B: asked to repair a raised target, it proposed lowering it again."""
+    hpu.edit_objective("O3", target_value=4_400_000)
+    lower = json.dumps([{"title": "aim lower", "change": {"summary": "x", "ops": [{"op": "set", "id": "O3", "values": {"target_value": 4_300_000}}]}}])
+    more = json.dumps([{"title": "more deals", "change": {"summary": "x", "ops": [
+        {"op": "set_edge", "id": "A11", "type": "supports", "dst": "O3", "values": {"contribution": 700_000}},
+        {"op": "set_edge", "id": "A11", "type": "consumes", "dst": "R3", "values": {"amount": 2.5}}]}}])
+    (plan,) = hpu.repair({Order.L4_MODEL: Model(lower)}, order="L4").plans
+    assert plan.concedes
+    stubborn = Model(lower)
+    assert not hpu.repair({Order.L4_MODEL: stubborn}, order="L4", concede=False).plans and stubborn.calls == 5
+    replies, told = [lower, more], []
+
+    class Learns:
+        def complete(self, system, user):
+            told.append(user)
+            return replies.pop(0)
+    (plan,) = hpu.repair({Order.L4_MODEL: Learns()}, order="L4", concede=False).plans
+    assert not plan.concedes and "gives up a goal" in told[1]
+
+
 def test_model_is_told_when_its_plan_falls_short(squeezed):
     """Seen from Qwen4-35B: steps that only work together, offered as separate plans."""
     early = {"op": "set", "id": "A11", "values": {"due_date": "2027-08-31"}}
