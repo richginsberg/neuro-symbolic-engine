@@ -23,6 +23,7 @@ from .api import HPU
 from .decision import COMMITS, COMMITTED
 from .expr import Term, parse
 from .heuristics import _schema_text, extract_json
+from .linking import complete
 from .ontology import EDGE_TYPES, schema
 from .review import DismissError, IngestError, dismiss as settle
 from .store import StoreError, canonical
@@ -796,7 +797,7 @@ def _with_model(text: str, client: Any, rounds: int) -> Ingested:
             doc = {"meta": raw.get("meta") or {}, "nodes": raw["nodes"], "edges": raw.get("edges", [])}
             y = int(year[1]) if year else dt.date.today().year
             refused = _checked_rules(doc, where, sentences, y)
-            inferred = _spent_once(doc)
+            inferred = _spent_once(doc) + complete(doc)
             open_rules = {n for _, source, _ in refused for n in source}
             graph = _leaves([doc["nodes"], doc["edges"]])
             excused = [d for d in discards if d.sentence not in open_rules and _excused(d, graph, y)]  # the rest go to review

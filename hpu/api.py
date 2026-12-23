@@ -154,6 +154,22 @@ class HPU:
         from .drafting import draft
         return draft(self, sentence, client, hint, rounds)
 
+    def loose_work(self) -> dict[str, dict[str, str] | None]:
+        """Actions that serve no goal yet, each with the goal the plan itself points to ({"goal", "why"}), if there is one."""
+        from .linking import hints, loose
+        found = hints(self)
+        return {a: found.get(a) for a in loose(self)}
+
+    def suggest_links(self, client: Any, rounds: int = 2) -> dict[str, dict[str, Any]]:
+        """Ask a model which goal each piece of loose work serves. Nothing is applied: a person decides, then `connect` does it."""
+        from .linking import suggest
+        return suggest(self, client, rounds)
+
+    def connect(self, links: dict[str, str]) -> ImpactReport:
+        """Make each of these actions serve a goal: {action: goal}. The links carry no figure for how much the work adds."""
+        from .linking import connect
+        return self.apply(connect(self, links))
+
     def adopt(self, sentence: int, change: Any, note: str = "") -> ImpactReport:
         """Apply a change that adds an open memo sentence to the plan, and record that the sentence is in it. Like any edit it may bring
         problems to light. Rolling the change back opens the sentence again."""

@@ -91,6 +91,10 @@ invented and only that model was tried. `hpu.reopen([12], "why")` sends a discar
 `hpu.draft(12, client)` asks a model for the change that would add such a sentence to the plan, with whatever the sentence does not say marked as a guess.
 Nothing is applied until you pass the change to `hpu.adopt(12, draft.change)`; rolling that back opens the sentence again.
 
+Memos seldom say which work serves which goal. `hpu.loose_work()` lists the actions that serve none, with the goal the plan itself points to where there is
+one, `hpu.suggest_links(client)` asks a model about them, and `hpu.connect({"A3": "O1"})` makes the links a person agrees with. A link never carries a figure
+for how much the work adds, so it cannot make a measured goal look covered.
+
 The default extractor is a pattern parser for this kind of English, not general language understanding. It expects:
 `committed to growing X from A to B by DATE`; `we have N <team>`; `the <x> budget is $N`; `<x> spend must not exceed $N`;
 `Project <Name>` with `from DATE to DATE`, people, spend, `add N to X`, `depends on`, `must not start until`; and
