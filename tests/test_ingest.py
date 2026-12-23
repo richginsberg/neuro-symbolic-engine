@@ -229,6 +229,7 @@ def test_model_backend_is_validated_and_cannot_wave_away_commitments():
     client = Scripted("no idea", json.dumps(bad), json.dumps(GRAPH))
     r = ingest(TEXT, client)
     assert "no JSON" in client.prompts[1] and "target_value" in client.prompts[2]
+    assert "no idea" in client.prompts[1] and json.dumps(bad) in client.prompts[2]  # it mends its own answer instead of starting again
     assert r.report.backend == "llm" and [d.sentence for d in r.report.review] == [2]
     with pytest.raises(IngestError, match="after 1 tries"):
         ingest(TEXT, Scripted("no"), rounds=1)
@@ -313,3 +314,11 @@ def test_a_lost_figure_is_unresolved_after_saving(tmp_path):
     n = next(s.n for s in result.sentences if "$9,000" in s.text)
     result.hpu().save(tmp_path / "p.db")
     assert not result.report.review and HPU.load(tmp_path / "p.db").unresolved == [n]
+
+
+def test_the_model_is_told_what_is_required():
+    from hpu.heuristics import _schema_text
+    text = _schema_text()
+    action = next(line for line in text.splitlines() if line.startswith("  Action:"))
+    assert "start_date*:date" in action and "due_date*:date" in action and "owner:" in action
+    assert "Action->Resource  attributes: amount*" in text and "contribution, realized" in text

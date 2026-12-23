@@ -656,7 +656,8 @@ def _with_model(text: str, client: Any, rounds: int, dismiss: frozenset[int] = f
               "Ids are a letter and a number: I1 Intent, S1 Strategy, O1 Objective, P1 Plan, A1 Action, C1 Constraint, R1 Resource, "
               "M1 Metric, D1 Dependency, H1 Assumption. The header is not a sentence: use its date for as_of. A number in "
               "provenance or discards is the one in brackets. Leave out a field the text does not give, unless it is required; "
-              "then use the closest reading of the text.\n"
+              "then use the closest reading of the text. An Action always needs a start_date: if the text gives none, use as_of, or, if it "
+              "waits for other actions, the latest of their due dates. A consumes edge always needs an amount: if the text gives none, leave the edge out.\n"
               "A spending or headcount limit is a Resource plus a Constraint on it: "
               '{"id": "R1", "node": "Resource", "name": "Travel budget", "type": "budget", "capacity": 80000}, '
               '{"id": "C1", "node": "Constraint", "expression": "usage(R1) <= 80000", "severity": "hard", "statement": "..."}, '
@@ -664,8 +665,9 @@ def _with_model(text: str, client: Any, rounds: int, dismiss: frozenset[int] = f
               '["O1", "measured_by", "M1", {}]. Hiring or a project is an Action; put any headcount in its description.\n' + _schema_text())
     task, feedback, last = "\n".join(f"[{s.n}] {s.text}" for s in sentences), "", ""
     for _ in range(rounds):
+        answer = client.complete(system, f"{canonical(header)}\n{task}{feedback}")
         try:
-            raw = extract_json(client.complete(system, f"{canonical(header)}\n{task}{feedback}"))
+            raw = extract_json(answer)
             if not isinstance(raw, dict):
                 raise IngestError("the reply must be one JSON object")
             count = len(sentences)
@@ -683,7 +685,9 @@ def _with_model(text: str, client: Any, rounds: int, dismiss: frozenset[int] = f
             raise
         except (ValueError, KeyError, TypeError, IndexError, StoreError) as err:
             last = str(err) or repr(err)
-            feedback = f"\n\nThat was rejected: {last}. Return a corrected JSON object."
+            # With its own answer in view the model mends it. Without, it starts again and forgets what was mended before.
+            feedback = (f"\n\nYour last answer was:\n{answer[:40_000]}\n\nThat was rejected: {last}. Fix these problems, keep the rest, and reply with "
+                        "the whole JSON object again.")
     raise IngestError(f"the model produced no valid graph after {rounds} tries: {last}")
 
 

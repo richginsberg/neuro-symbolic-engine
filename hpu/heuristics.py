@@ -13,7 +13,7 @@ import re
 import urllib.error
 import urllib.request
 from abc import ABC, abstractmethod
-from dataclasses import asdict, dataclass, field
+from dataclasses import MISSING, asdict, dataclass, field
 from typing import Any, Callable
 
 from .compiler import CompileError, compile_json
@@ -175,15 +175,20 @@ def extract_json(text: str) -> Any:
 
 def _schema_text() -> str:
     nodes = "\n".join(f"  {t}: " + ", ".join(
-        f"{k}:{'|'.join(f.metadata['enum']) or f.metadata['kind']}" for k, f in schema(t).items())
+        f"{k}{'*' if f.default is MISSING and f.default_factory is MISSING else ''}:{'|'.join(f.metadata['enum']) or f.metadata['kind']}"
+        for k, f in schema(t).items())
         for t in NODE_TYPES)
     edges = "\n".join(f"  {t}: " + ", ".join(sorted(f"{a}->{b}" for a, b in pairs))
-                      + (f"  attributes: {', '.join(attrs)}" if attrs else "")
+                      + (f"  attributes: {', '.join(a + '*' * required for a, (_, required) in attrs.items())}" if attrs else "")
                       for t, (pairs, attrs) in EDGE_TYPES.items())
-    return (f"Node types and fields:\n{nodes}\nEdge types:\n{edges}\n"
+    return (f"* marks what is required.\nNode types and fields:\n{nodes}\nEdge types:\n{edges}\n"
             'An op is {"op": "add_node|set|retire|add_edge|set_edge|remove_edge", "id": node or source id, '
             '"type": node type (add_node) or edge type, "dst": target id (edges), "values": {...}}. '
             "add_edge is only for a link that does not exist yet; set_edge changes one that does. Every value is the new total, not the increase. "
+            'To make A2 wait for A1: ["A2", "depends_on", "A1"]. Its via is optional and holds the id of a Dependency node, never words. '
+            'A Dependency node only describes such a link: it is never an end of an edge, nor used in an expression. Assumptions and constraints are '
+            'not waited for. An action that serves a goal needs ["A1", "supports", "O1"], with a contribution if one is given. A plan rests on an assumption through ["P1", "assumes", "H1"]; in fields such as assumptions '
+            "and preconditions it is written holds(H1), never H1 alone. realized is true or false. "
             "Dates are YYYY-MM-DD. Numbers are plain: 1200000, not $1.2M.\n"
             "An expression is TERM OP VALUE or holds(H1). TERM is usage(R1), peak(R1), capacity(R1), metric(M1), target(O1), "
             "start(A1), finish(A1) or deadline(O1), always with an element id in the brackets. OP is <=, <, >=, > or ==. "
