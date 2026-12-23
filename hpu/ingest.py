@@ -27,7 +27,7 @@ from .heuristics import _schema_text, extract_json
 from .linking import complete
 from .ontology import EDGE_TYPES, schema
 from .steady import settle as steady, swapped, tidy
-from .revise import RULES, carry, merge, question
+from .revise import RULES, carry, find_patch, merge, question
 from .review import DismissError, IngestError, dismiss as settle
 from .store import StoreError, canonical
 
@@ -838,18 +838,18 @@ def _with_model(text: str, client: Any, rounds: int, before: dict[str, Any] | No
         if old.same:
             return build(old.answer, True, old.looks)
         try:
-            return _tries(client, system + RULES, task + question(old), 2, lambda raw, _: build(merge(old, raw), True, old.looks))
+            return _tries(client, system + RULES, task + question(old), 3, lambda raw, _: build(merge(old, raw), True, old.looks), find_patch)
         except IngestError:
             pass  # read it as a new memo
     return _tries(client, system, task, rounds, lambda raw, final: build(raw, final, {}))
 
 
-def _tries(client: Any, system: str, task: str, rounds: int, use: Any) -> Ingested:
+def _tries(client: Any, system: str, task: str, rounds: int, use: Any, read: Any = extract_json) -> Ingested:
     feedback, last = "", ""
     for turn in range(rounds):
         answer = client.complete(system, task + feedback)
         try:
-            return use(extract_json(answer), turn == rounds - 1)
+            return use(read(answer), turn == rounds - 1)
         except (ValueError, KeyError, TypeError, AttributeError, IndexError, StoreError) as err:
             last = str(err) or repr(err)
             # With its own answer in view the model mends it. Without, it starts again and forgets what was mended before.
