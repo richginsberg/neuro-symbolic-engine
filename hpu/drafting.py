@@ -10,7 +10,7 @@ from dataclasses import MISSING, dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from .heuristics import Verdict, _schema_text, extract_json
-from .ingest import NUMBERS, _figures, _leaves, binding, commitment, loose_figures
+from .ingest import NUMBERS, QTY, _figures, _leaves, binding, commitment, loose_figures, quantity
 from .ontology import ID_PREFIX, schema
 from .compiler import CompileError, compile_json
 from .store import Change, Op
@@ -46,7 +46,8 @@ def _values(v: Any) -> set[Any]:
         return set()
     if isinstance(v, str):
         days = set(_ISO.findall(v))
-        return days | {x for x in _leaves(_ISO.sub(" ", v)) if not isinstance(x, str)}
+        text = _ISO.sub(" ", v)
+        return days | {x for x in _leaves(text) if not isinstance(x, str)} | {quantity(q) for q in re.findall(rf"(?<![\w-]){QTY}", text)}
     if isinstance(v, (list, tuple)):
         return set().union(*map(_values, v))
     return {v}

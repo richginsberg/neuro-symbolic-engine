@@ -21,8 +21,8 @@ class CompileError(ValueError):
 
 
 # ---- values ---------------------------------------------------------------------------------
-_SCALE = {"": 1, "k": 1e3, "m": 1e6, "b": 1e9}
-_NUM = re.compile(r"\$?([+-]?\d[\d,]*(?:\.\d+)?|[+-]?\.\d+)\s*([kmb]?)", re.I)
+_SCALE = {"": 1, "k": 1e3, "thousand": 1e3, "m": 1e6, "mn": 1e6, "million": 1e6, "b": 1e9, "bn": 1e9, "billion": 1e9}
+_NUM = re.compile(r"\$?([+-]?\d[\d,]*(?:\.\d+)?|[+-]?\.\d+)\s*(|[kmb]|mn|bn|thousand|million|billion)", re.I)
 
 
 def _tidy(x: float) -> float | int:

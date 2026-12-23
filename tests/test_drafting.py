@@ -3,7 +3,7 @@ import json
 import pytest
 
 from hpu import HPU, StoreError, ingest_text
-from hpu.drafting import DraftError, draft
+from hpu.drafting import DraftError, _said, _values, draft
 from hpu.ingest import _figures
 from hpu.rules import data_file
 
@@ -150,3 +150,7 @@ def test_only_open_sentences_of_a_memo(plan):
 
 def test_a_month_and_year_is_not_a_day():
     assert _figures("by the end of November 2027", 2027) == {2027} and _figures("by November 20, 2027", 2026) == {"2027-11-20"}
+
+
+def test_an_amount_kept_in_words_is_not_lost():
+    assert 4_200_000 in _values("Keep $4.2 million in reserve") and _said("a $4.2 million cap", 2027) >= {4_200_000}

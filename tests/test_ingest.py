@@ -5,7 +5,7 @@ import pytest
 
 from hpu import HPU, StoreError, ingest
 from hpu.cli import main
-from hpu.ingest import CATEGORIES, IngestError, pack, unpack
+from hpu.ingest import CATEGORIES, IngestError, _figures, account, pack, quantity, split, unpack
 from hpu.rules import data_file
 
 MEMO = data_file("strategy_memo.md")
@@ -375,3 +375,29 @@ def test_a_person_can_send_a_discard_back_and_settle_it_again(tmp_path):
     assert n not in hpu.unresolved and len(hpu.ingestion["discards"]) == before
     with pytest.raises(StoreError, match="memo sentences"):
         hpu.rollback(entry["id"])
+
+
+@pytest.mark.parametrize("text, value", [("$4.2 million", 4_200_000), ("4.2 Million", 4_200_000), ("$4.2-million", 4_200_000), ("$4.2M", 4_200_000), ("$4.2m", 4_200_000),
+                                         ("3bn", 3_000_000_000), ("600 thousand", 600_000), ("600k", 600_000), ("1,200,000", 1_200_000), ("40%", 40), ("12", 12)])
+def test_amounts_are_read_with_their_scale(text, value):
+    assert _figures(f"The budget is {text} for the year", 2027) == {value} and quantity(text) == value
+
+
+@pytest.mark.parametrize("text, value", [("4 mornings", 4), ("4 bids", 4), ("5 m of cable", 5), ("3 kiosks", 3), ("40 millionaires", 40)])
+def test_words_that_only_start_like_a_scale_are_not_one(text, value):
+    assert _figures(f"We bought {text}", 2027) == {value}
+
+
+@pytest.mark.parametrize("written", ["$80 thousand", "$80k", "$80-thousand"])
+def test_a_budget_in_words_is_the_same_plan(written):
+    plain, words = ingest(SHORT), ingest(SHORT.replace("$80K", written).replace("$70,000", "$70 thousand"))
+    same = lambda r: [{k: v for k, v in n.items() if k != "statement"} for n in r.document["nodes"]] + r.document["edges"]  # a statement quotes the memo
+    assert same(words) == same(plain) and words.report.missing == [] == plain.report.missing
+
+
+def test_a_scale_that_was_lost_is_still_reported():
+    """The plan holds 4.2 where the memo says 4.2 million."""
+    s = split("The travel budget is $4.2 million.")[0]
+    doc = lambda n: {"meta": {}, "nodes": [{"id": "R1", "node": "Resource", "name": "Travel budget", "type": "budget", "capacity": n}], "edges": []}
+    lost = lambda n: account("x", s, 2026, doc(n), {"R1": [1]}, [], [], "test").report.missing_from
+    assert lost(4.2) == [1] and lost(4_200_000) == []

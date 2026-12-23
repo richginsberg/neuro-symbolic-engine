@@ -63,7 +63,8 @@ MONTHS = {m: i for i, m in enumerate(("january february march april may june jul
                                       "october november december").split(), 1)}
 NUMBERS = {w: i for i, w in enumerate("zero one two three four five six seven eight nine ten eleven twelve".split())}
 DATE = rf"(?:{'|'.join(m.title() for m in MONTHS)}) \d{{1,2}}(?!\d)(?:, \d{{4}})?|\d{{4}}-\d\d-\d\d"
-QTY = r"\$?\d+(?:,\d{3})*(?:\.\d+)?(?:[KMB]\b|%)?"
+SCALE = {"k": 1e3, "thousand": 1e3, "m": 1e6, "mn": 1e6, "million": 1e6, "b": 1e9, "bn": 1e9, "billion": 1e9}
+QTY = r"\$?\d+(?:,\d{3})*(?:\.\d+)?(?:(?i:[KMB]|MN|BN|[ -]?(?:thousand|million|billion))\b|%)?"
 COUNT = rf"(?:\d+|{'|'.join(NUMBERS)})"
 PERSON = r"[A-Z][\w'-]+ [A-Z][\w'-]+"
 CODE = r"(?:Project )?((?:[A-Z][\w-]*)(?: (?:[A-Z][\w-]*|of(?= [A-Z])))*)"
@@ -71,10 +72,10 @@ UP, DOWN = r"grow|rais|increas|lift|boost|expand", r"cut|reduc|lower|shrink|brin
 
 
 def quantity(text: str) -> float | int:
-    m = re.fullmatch(r"\$?([\d,]*\.?\d+)([KMB%]?)", text.strip())
+    m = re.fullmatch(r"\$?([\d,]*\.?\d+)[ -]?([a-z]*)%?", text.strip().lower())
     if not m:
         return NUMBERS[text.strip().lower()]
-    v = round(float(m[1].replace(",", "")) * {"K": 1e3, "M": 1e6, "B": 1e9}.get(m[2], 1), 6)
+    v = round(float(m[1].replace(",", "")) * (SCALE[m[2]] if m[2] else 1), 6)
     return int(v) if float(v).is_integer() else v
 
 
@@ -487,7 +488,7 @@ class Extractor:
         for s in self.live():
             if s.n in self.used:
                 continue
-            said = {quantity(q) for q in re.findall(rf"(?<![\w-]){QTY}", re.sub(DATE, " ", s.text)) if re.search(r"[$%,KMB]|\d{3}", q)}
+            said = {quantity(q) for q in re.findall(rf"(?<![\w-]){QTY}", re.sub(DATE, " ", s.text)) if re.search(r"[$%,a-zA-Z]|\d{3}", q)}
             dates = {parse_date(d, self.year) for d in re.findall(DATE, s.text)}
             about = [(n, i) for n, i in self.metrics.items() if n in s.text.lower()]
             stray = next((f"{n} is {i['from']:,} to {i['to']:,} by {i['by']}, see {i['objective']}" for n, i in about

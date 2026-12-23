@@ -19,6 +19,11 @@ def test_numbers(text, current, value):
     assert parse_number(text, current) == value
 
 
+@pytest.mark.parametrize("text", ["4.5 million", "$4.5 Million", "4.5M", "4,500 thousand", "4.5mn"])
+def test_numbers_may_spell_out_their_scale(text):
+    assert parse_number(text) == 4_500_000
+
+
 @pytest.mark.parametrize("text", ["", "lots", "2y", "1.2.3"])
 def test_bad_numbers(text):
     with pytest.raises(CompileError):
