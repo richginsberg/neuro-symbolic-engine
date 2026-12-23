@@ -10,7 +10,7 @@ from dataclasses import MISSING, dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from .heuristics import Verdict, _schema_text, extract_json
-from .ingest import NUMBERS, QTY, _figures, _leaves, binding, commitment, loose_figures, quantity
+from .ingest import NUMBERS, QTY, _figures, _leaves, binding, commitment, loose_figures, misstated, quantity
 from .ontology import ID_PREFIX, schema
 from .compiler import CompileError, compile_json
 from .store import Change, Op
@@ -107,6 +107,11 @@ def _short(hpu: "HPU", change: Change, text: str, hint: str, year: int, before: 
         return f"it loses {', '.join(lost)} from the sentence. If no field fits, put the figure in a statement or description"
     if bare := [op.id for op in change.ops if op.op == "add_node" and op.type == "Resource" and (op.values or {}).get("type") == "budget" and "capacity" not in op.values]:
         return f"{bare[0]} is a budget without a capacity. Set it to the limit the sentence gives, or do not add the budget"
+    units = {n: hpu.store.node(n)["fields"]["unit"] for n in hpu.store.ids() if hpu.store.node(n)["type"] == "Metric"}
+    units |= {op.id: op.values["unit"] for op in change.ops if op.type == "Metric" and "unit" in (op.values or {})}
+    for op in change.ops:
+        if "expression" in (op.values or {}) and (wrong := misstated(op.values["expression"], [text, said], units, year)):
+            return (f"{op.id} is written as {wrong}. If no expression states the rule exactly, make it an Assumption in the memo's words instead")
     joined = {x for op in change.ops if op.op == "add_edge" for x in (op.id, op.dst)}
     if loose := [op.id for op in change.ops if op.op == "add_node" and op.type in LINKED and op.id not in joined]:
         return f"nothing is linked to {loose[0]}. Add the edge from the element it is about"

@@ -154,3 +154,11 @@ def test_a_month_and_year_is_not_a_day():
 
 def test_an_amount_kept_in_words_is_not_lost():
     assert 4_200_000 in _values("Keep $4.2 million in reserve") and _said("a $4.2 million cap", 2027) >= {4_200_000}
+
+
+def test_a_drafted_rule_must_say_what_the_sentence_says(plan):
+    hpu, n = plan("No more than 15% of revenue from any one customer.")
+    node = {"op": "add_node", "id": "C4", "type": "Constraint", "values": {"expression": "usage(R1) <= 15", "statement": "15% of revenue at most"}}
+    belief = change({"op": "add_node", "id": "H9", "type": "Assumption", "values": {"statement": "No customer is more than 15% of revenue"}}, edge("P1", "assumes", "H9"))
+    says = Says(change(node, edge("R1", "constrained_by", "C4")), belief)
+    assert set(draft(hpu, n, says).after["nodes"]) >= {"H9"} and "C4 is written as an amount, though the memo gives a share" in says.asked[1]

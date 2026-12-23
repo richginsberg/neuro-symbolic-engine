@@ -21,6 +21,7 @@ from typing import Any
 
 from .api import HPU
 from .decision import COMMITS, COMMITTED
+from .expr import Term, parse
 from .heuristics import _schema_text, extract_json
 from .ontology import EDGE_TYPES, schema
 from .review import DismissError, IngestError, dismiss as settle
@@ -52,11 +53,28 @@ def split(text: str) -> tuple[list[Sentence], dict[str, str]]:
         if lines and all(re.match(r"[A-Z][a-z]+: ", ln) for ln in lines):
             header.update(ln.split(": ", 1) for ln in lines)
             continue
-        flat = " ".join(re.sub(r"^\s*[-*]\s+", "", ln).strip() for ln in lines).replace("**", "")
-        for s in re.split(r"(?<=[.!?])[\"”]?\s+(?=[\"“]?[A-Z])", flat):
-            if s.strip():
-                out.append(Sentence(len(out) + 1, section, para, s.strip()))
+        for flat in _items(lines):
+            for s in re.split(r"(?<=[.!?])[\"”]?\s+(?=[\"“]?[A-Z])", flat.replace("**", "")):
+                if s.strip():
+                    out.append(Sentence(len(out) + 1, section, para, s.strip()))
     return out, header
+
+
+def _items(lines: list[str]) -> list[str]:
+    """The text of a block: one piece, or one for each list item, without its bullet or number."""
+    out, last = [""], None  # `last` is the number of the item before
+    for i, line in enumerate(lines):
+        bullet, number = re.match(r"\s*[-*•]\s+", line), re.match(r"\s*(\d{1,2})[.)]\s+", line)
+        # A wrapped line of prose can start with "12. ". An item starts the block or the list, or counts on from the one before.
+        if number and not (i == 0 or int(number[1]) == 1 or last is not None and int(number[1]) == last + 1):
+            number = None
+        if number:
+            last = int(number[1])
+        if mark := bullet or number:
+            out.append("")
+            line = line[mark.end():]
+        out[-1] = f"{out[-1]} {line.strip()}".strip()
+    return [x for x in out if x]
 
 
 MONTHS = {m: i for i, m in enumerate(("january february march april may june july august september "
@@ -113,6 +131,53 @@ _UNIT = r"(?:minute|hour|day|week|month|quarter|year)s?"
 _SOME = rf"(?:\d+|{_NUMBER_WORD}|a)"
 # Time that has passed is not a commitment; "SOC 2" is a name.
 _NOT_FIGURE = re.compile(rf"\b(?:last|past|first) {_SOME} {_UNIT}\b|\b{_SOME} {_UNIT} ago\b|\bSOC 2\b", re.I)
+
+
+# ---- does a rule say what its sentence says? ------------------------------------------------------------------
+_AT_MOST = re.compile(r"\b(?:no more than|not exceed|at most|up to|maximum|capped at|cap of|limited to|stays? (?:\w+ )?(?:under|below|within))\b", re.I)
+_AT_LEAST = re.compile(r"\b(?:at least|no (?:less|fewer) than|minimum|or (?:more|better|higher))\b", re.I)
+_APPROVAL = re.compile(r"\b(?:approv\w+|sign-?\s?off|signed off|permission|consent|authori[sz]\w+)\b", re.I)
+_OVER = r"\b(?:over|above|more than|beyond|exceed(?:s|ing)?)\s+"
+_SHARE = re.compile(r"%|percent|pct|rate|ratio|share", re.I)
+
+
+def _dated(day: str, text: str, year: int) -> bool:
+    """Does the text give this date, exactly or as in "by the end of March", "in Q3" or "by year end"?"""
+    if day in _figures(text, year):
+        return True
+    month = int(day[5:7])
+    name = next(m for m, i in MONTHS.items() if i == month)
+    bare = re.sub(DATE, " ", text)
+    return bool(re.search(rf"\b{name}\b", bare, re.I) or re.search(rf"\bQ{(month + 2) // 3}\b", bare)
+                or month == 12 and re.search(r"\byear[- ]?end\b|\bend of (?:the |this )?year\b", bare, re.I))
+
+
+def misstated(expression: str, texts: list[str], units: dict[str, str], year: int) -> str:
+    """What is wrong with a rule a model wrote for these sentences, or an empty string. `units` holds the unit of each metric.
+    Only a limit that is written out can be checked; one that compares two parts of the plan is taken as it is."""
+    rule = parse(expression)
+    limit = rule.right
+    if limit is None or isinstance(limit, Term):
+        return ""
+    if isinstance(limit, str):
+        return "" if any(_dated(limit, t, year) for t in texts) else f"a limit of {limit}, which the memo does not give for it"
+    wrong = f"a limit of {limit:,.10g}, which the memo does not give for it"
+    for text in texts:
+        bare = re.sub(DATE, " ", text)
+        said = [(quantity(m[0]), m) for m in re.finditer(rf"(?<![\w-]){QTY}", bare)]
+        amounts = [m for v, m in said if v == limit and not m[0].endswith("%")]
+        shares = [m for v, m in said if m[0].endswith("%") and limit in (v, round(v / 100, 6))]
+        if not (amounts or shares or any(NUMBERS.get(w) == limit for w in re.findall(r"[a-z]+", bare.lower()))):
+            continue
+        if shares and not amounts and not (rule.left.fn in ("metric", "target") and _SHARE.search(units.get(rule.left.ref, "%"))):
+            wrong = "an amount, though the memo gives a share"
+        elif _APPROVAL.search(bare) and any(re.search(_OVER + "$", bare[:m.start()], re.I) for m in amounts):
+            wrong = "a limit, though the memo asks for an approval"
+        elif (bool(high := _AT_MOST.search(bare)) != bool(_AT_LEAST.search(bare))) and rule.op in ((">", ">=") if high else ("<", "<=")):
+            wrong = "a minimum, though the memo gives a maximum" if high else "a maximum, though the memo gives a minimum"
+        else:
+            return ""
+    return wrong
 
 
 def loose_figures(text: str) -> list[str]:
@@ -570,17 +635,23 @@ def _leaves(value: Any) -> set[Any]:
 
 
 def account(text: str, sentences: list[Sentence], year: int, doc: dict[str, Any], provenance: dict[str, list[int]],
-            discards: list[Discard], inferred: list[str], backend: str) -> Ingested:
+            discards: list[Discard], inferred: list[str], backend: str, refused: Any = ()) -> Ingested:
+    """`refused` holds rules that were left out, as (statement, sentences, what was wrong). Their sentences stay open."""
     hpu = HPU.from_document(doc)  # raises OntologyError if anything is malformed
     doc = slim(hpu.store.to_document())
     compiled = sorted({n for where in provenance.values() for n in where})
     known = {d.sentence for d in discards} | set(compiled)
-    review = [Discard(s.n, "review", why_review(s.text), s.text) for s in sentences if s.n not in known]
+    left = {n: f"the rule “{what}” was left out: the model wrote it as {why}" for what, where, why in refused for n in where}
+    review = [Discard(s.n, "review", left.get(s.n) or why_review(s.text), s.text) for s in sentences if s.n not in known]
     missing, missing_from = [], []
     for n in compiled:
         ids = {i for i, where in provenance.items() if n in where}
         near = [x for x in doc["nodes"] if x["id"] in ids] + [e for e in doc["edges"] if e[0] in ids or e[2] in ids]
-        have = _leaves(near)
+        gone = [(what, why) for what, where, why in refused if n in where]
+        have = _leaves(near).union(*(_figures(what, year) for what, _ in gone))
+        for what, why in gone:
+            missing.append(f"the rule “{what}” (the model wrote it as {why}) from sentence {n}: {sentences[n - 1].text}")
+            missing_from.append(n)
         for v in sorted(_figures(sentences[n - 1].text, year) - have, key=str):
             missing.append(f"{v} from sentence {n}: {sentences[n - 1].text}")
             missing_from.append(n)
@@ -659,6 +730,35 @@ def _excused(d: Discard, graph: set[Any], year: int) -> bool:
     return d.category == "zero_value" and bool(figures) and figures <= graph
 
 
+def _checked_rules(doc: dict[str, Any], where: dict[str, list[int]], sentences: list[Sentence], year: int) -> list[tuple[str, list[int], str]]:
+    """Take out the rules that do not say what their sentences say. A wrong limit in the plan is worse than a sentence left open."""
+    HPU.from_document(doc)  # the rules can only be read once the plan is known to be well formed
+    units = {n["id"]: n["unit"] for n in doc["nodes"] if n["node"] == "Metric"}
+    refused = []
+    for n in [n for n in doc["nodes"] if n["node"] == "Constraint"]:
+        source = where.get(n["id"], [])
+        if why := misstated(n["expression"], [sentences[i - 1].text for i in source] or [s.text for s in sentences], units, year):
+            if not source:
+                raise IngestError(f"{n['id']} is {why}. Name its sentences in provenance")
+            refused.append((n.get("statement") or n["expression"], source, why))
+            doc["nodes"].remove(n)
+            doc["edges"] = [e for e in doc["edges"] if n["id"] not in (e[0], e[2])]
+            del where[n["id"]]
+    return refused
+
+
+def _spent_once(doc: dict[str, Any]) -> list[str]:
+    """Take out the amounts when a model charges all of one budget to several actions: the memo gave the total, not what each one costs."""
+    whole = {n["id"]: n["capacity"] for n in doc["nodes"] if n["node"] == "Resource" and n.get("type") == "budget" and "capacity" in n}
+    users: dict[str, list[str]] = {}
+    for a, kind, b, *attrs in doc["edges"]:
+        if kind == "consumes" and b in whole and attrs and attrs[0].get("amount") == whole[b]:
+            users.setdefault(b, []).append(a)
+    users = {b: actions for b, actions in users.items() if len(actions) > 1}
+    doc["edges"] = [e for e in doc["edges"] if not (e[1] == "consumes" and e[0] in users.get(e[2], ()))]
+    return [f"left out that {', '.join(actions)} each use all of {b}" for b, actions in users.items()]
+
+
 def _with_model(text: str, client: Any, rounds: int) -> Ingested:
     sentences, header = split(text)
     year = re.search(r"\b(20\d\d)\b", header.get("Date", text))
@@ -676,7 +776,10 @@ def _with_model(text: str, client: Any, rounds: int) -> Ingested:
               '{"id": "R1", "node": "Resource", "name": "Travel budget", "type": "budget", "capacity": 80000}, '
               '{"id": "C1", "node": "Constraint", "expression": "usage(R1) <= 80000", "severity": "hard", "statement": "..."}, '
               'with edge ["R1", "constrained_by", "C1", {}]. An objective needs a Metric with current_value and an edge '
-              '["O1", "measured_by", "M1", {}]. Hiring or a project is an Action; put any headcount in its description.\n' + _schema_text())
+              '["O1", "measured_by", "M1", {}]. Hiring or a project is an Action; put any headcount in its description.\n'
+              "A Constraint's limit must be the one its sentence gives. A rule that no expression states exactly, such as an approval, a share of something "
+              "the plan does not measure, or a period to avoid, is never a Constraint with some other limit. It is an Assumption in the memo's words, "
+              'with edge ["P1", "assumes", "H1", {}] from the plan it bears on.\n' + _schema_text())
     task, feedback, last = "\n".join(f"[{s.n}] {s.text}" for s in sentences), "", ""
     for _ in range(rounds):
         answer = client.complete(system, f"{canonical(header)}\n{task}{feedback}")
@@ -692,9 +795,12 @@ def _with_model(text: str, client: Any, rounds: int) -> Ingested:
                 raise IngestError("unknown category or sentence number")
             doc = {"meta": raw.get("meta") or {}, "nodes": raw["nodes"], "edges": raw.get("edges", [])}
             y = int(year[1]) if year else dt.date.today().year
+            refused = _checked_rules(doc, where, sentences, y)
+            inferred = _spent_once(doc)
+            open_rules = {n for _, source, _ in refused for n in source}
             graph = _leaves([doc["nodes"], doc["edges"]])
-            excused = [d for d in discards if _excused(d, graph, y)]  # the rest go to review
-            return account(text, sentences, y, doc, where, excused, [], "llm")
+            excused = [d for d in discards if d.sentence not in open_rules and _excused(d, graph, y)]  # the rest go to review
+            return account(text, sentences, y, doc, where, excused, inferred, "llm", refused)
         except (ValueError, KeyError, TypeError, IndexError, StoreError) as err:
             last = str(err) or repr(err)
             # With its own answer in view the model mends it. Without, it starts again and forgets what was mended before.

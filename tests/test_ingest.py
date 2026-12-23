@@ -5,7 +5,7 @@ import pytest
 
 from hpu import HPU, StoreError, ingest
 from hpu.cli import main
-from hpu.ingest import CATEGORIES, IngestError, _figures, account, pack, quantity, split, unpack
+from hpu.ingest import misstated, CATEGORIES, IngestError, _figures, account, pack, quantity, split, unpack
 from hpu.rules import data_file
 
 MEMO = data_file("strategy_memo.md")
@@ -401,3 +401,62 @@ def test_a_scale_that_was_lost_is_still_reported():
     doc = lambda n: {"meta": {}, "nodes": [{"id": "R1", "node": "Resource", "name": "Travel budget", "type": "budget", "capacity": n}], "edges": []}
     lost = lambda n: account("x", s, 2026, doc(n), {"R1": [1]}, [], [], "test").report.missing_from
     assert lost(4.2) == [1] and lost(4_200_000) == []
+
+
+def test_list_items_are_read_one_by_one():
+    text = ("# Work\n\n1. *Portal.* It needs the new system\n2. *System.* Cutover is May 22,\n   on a weekend.\n3) Memphis opens in September.\n\n"
+            "- Budget is $3M\n- Headcount stays\n  at 165\n\nWe agreed on this in room\n12. Nobody took notes in 2026 or before\n7. That was it.\n")
+    s, _ = split(text)
+    assert [x.text for x in s] == [
+        "*Portal.* It needs the new system", "*System.* Cutover is May 22, on a weekend.", "Memphis opens in September.",
+        "Budget is $3M", "Headcount stays at 165", "We agreed on this in room 12.", "Nobody took notes in 2026 or before 7.", "That was it."]
+    assert [x.n for x in s] == list(range(1, 9)) and {x.section for x in s} == {"Work"}
+
+
+SHARE = "No more than 15% of revenue from any one customer."
+
+
+@pytest.mark.parametrize("rule, text, wrong", [
+    ("peak(R1) <= 165", SHARE, "165"), ("metric(M1) >= 0.15", SHARE, "share"), ("usage(R1) <= 15", SHARE, "share"),
+    ("metric(M2) <= 15", SHARE, ""), ("metric(M2) <= 0.15", SHARE, ""), ("metric(M2) >= 15", SHARE, "minimum"),
+    ("usage(R1) <= 50000", "Anything over $50K needs Dev's sign-off.", "approval"), ("usage(R1) <= 3100000", "Anything over $50K needs Dev's sign-off.", "3,100,000"),
+    ("usage(R1) <= 3000000", "The budget is $3M, and changing it needs approval.", ""), ("usage(R1) <= 80000", "Travel stays under $80K.", ""),
+    ("peak(R1) <= 7", "She needs at most seven people.", ""), ("metric(M2) <= 40", "We keep at least 40% of them.", "maximum"),
+    ("metric(M2) >= 40", "If it falls below 40% we stop.", ""), ("usage(R1) <= capacity(R1)", "Stay in budget.", ""),
+    ("finish(A1) <= 2027-05-22", "No cutover in the last week of a quarter.", "2027-05-22"), ("finish(A1) <= 2027-03-31", "Done by the end of March.", ""),
+    ("finish(A1) <= 2027-09-30", "Done by the end of Q3.", ""), ("finish(A1) <= 2027-12-31", "Done by year end.", ""), ("finish(A1) < 2027-05-14", "Done before May 14.", ""),
+    ("finish(A1) <= 2027-06-30", "Done by the end of Q3.", "2027-06-30")])
+def test_a_rule_must_say_what_its_sentence_says(rule, text, wrong):
+    said = misstated(rule, [text], {"M1": "USD", "M2": "percent"}, 2027)
+    assert wrong in said if wrong else said == ""
+
+
+def test_a_wrong_rule_stays_out_of_the_plan_and_its_sentence_stays_open():
+    text = ("Date: March 1, 2026\n\nWe commit to 90 clinics by 2026-12-15. Headcount is at most 165. No more than 15% of revenue from any one customer. "
+            "The lab opens in May and anything over $50K needs approval.\n")
+    rule = lambda i, e, s: {"id": i, "node": "Constraint", "expression": e, "statement": s}
+    graph = {**GRAPH, "discards": [], "nodes": GRAPH["nodes"] + [
+        {"id": "R1", "node": "Resource", "name": "Headcount", "type": "people", "capacity": 165}, rule("C1", "peak(R1) <= 165", "Headcount is at most 165"),
+        rule("C2", "peak(R1) <= 165", "No more than 15% of revenue from any one customer"), rule("C3", "peak(R1) <= 165", "Over $50K needs approval"),
+        {"id": "A1", "node": "Action", "description": "Open the lab", "start_date": "2026-03-01", "due_date": "2026-05-31"}],
+        "edges": [["R1", "constrained_by", c, {}] for c in ("C1", "C2", "C3")], "provenance": {"O1": [1], "R1": [2], "C1": [2], "C2": [3], "C3": [4], "A1": [4]}}
+    r = ingest(text, Scripted(json.dumps(graph)))
+    assert [n["id"] for n in r.document["nodes"] if n["node"] == "Constraint"] == ["C1"] and [e[2] for e in r.document["edges"]] == ["C1"]
+    assert [d.sentence for d in r.report.review] == [3] and "was left out" in r.report.review[0].reason and "165" in r.report.review[0].reason
+    assert r.report.missing_from == [4] and r.report.missing[0].startswith("the rule “Over $50K needs approval”")
+    settled = r.dismiss([3, 4]).report
+    assert settled.retained and not settled.missing
+    nowhere = {**graph, "provenance": {k: v for k, v in graph["provenance"].items() if k != "C2"}, "nodes": [{**n, "expression": "peak(R1) <= 777"} if n["id"] == "C2" else n for n in graph["nodes"]]}
+    with pytest.raises(IngestError, match="C2 is a limit of 777"):
+        ingest(text, Scripted(json.dumps(nowhere)), rounds=1)
+
+
+def test_one_budget_is_not_spent_twice_over():
+    action = lambda i: {"id": i, "node": "Action", "description": "Open sites", "start_date": "2026-03-01", "due_date": "2026-05-31"}
+    graph = {**GRAPH, "nodes": GRAPH["nodes"] + [{"id": "R1", "node": "Resource", "name": "Marketing", "type": "budget", "capacity": 5000}, action("A1"), action("A2")],
+             "provenance": {"O1": [1], "R1": [2]}, "discards": GRAPH["discards"][1:]}
+    def uses(*amounts):
+        r = ingest(TEXT, Scripted(json.dumps({**graph, "edges": [[f"A{i}", "consumes", "R1", {"amount": x}] for i, x in enumerate(amounts, 1)]})))
+        return [e[3]["amount"] for e in r.document["edges"]], r.report.inferred
+    assert uses(5000, 5000) == ([], ["left out that A1, A2 each use all of R1"])
+    assert uses(5000) == ([5000], []) and uses(3000, 3000) == ([3000, 3000], [])  # one that uses it all, and amounts of their own, stay
