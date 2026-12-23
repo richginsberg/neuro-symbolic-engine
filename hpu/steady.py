@@ -164,29 +164,38 @@ def _asked(doc: Doc, where: Where, sentences: list[Any], said: list[str]) -> Non
             said.append(f"{n['id']} has no owner: {n.pop('owner')} asked for it")
 
 
-def _waits(doc: Doc, sentences: list[Any], said: list[str]) -> None:
-    """“The portal depends on the new system”: all the portal's work waits for the last of the system's, not only the piece the model picked."""
+def _reaches(waits: set[tuple[str, str]], a: str, b: str, seen: frozenset[str] = frozenset()) -> bool:
+    return a == b or any(_reaches(waits, y, b, seen | {a}) for x, y in waits if x == a and y not in seen)
+
+
+def _resting(doc: Doc, sentences: list[Any]) -> list[tuple[Any, list[str], list[str]]]:
+    """Each sentence that says one project depends on another, with the work of the one and of the other."""
     work = {n["id"]: n for n in doc["nodes"] if n["node"] == "Action"}
     about = {a: _words(n["description"]) for a, n in work.items()}
     for p in doc["nodes"]:
         for e in doc["edges"] if p["node"] == "Plan" else []:
             if e[1] == "decomposed_into" and e[0] == p["id"] and e[2] in work:
                 about[e[2]] |= _words(p["name"])
-    known = set().union(*about.values())
-    waits = {(e[0], e[2]) for e in doc["edges"] if e[1] == "depends_on"}
-    def reaches(a: str, b: str, seen: set[str]) -> bool:
-        return a == b or any(reaches(y, b, seen | {a}) for x, y in waits if x == a and y not in seen)
+    known, found = set().union(*about.values()), []
     for s in sentences:
         if not (cue := RESTS.search(s.text)):
             continue
         after, before = re.split(r"[,;:.]", s.text[cue.end():])[0], re.split(r"[,;:]", s.text[:cue.start()])[-1]
         one, other = (_words(x) & known for x in (before, after))
         first, last = ([a for a in work if named and named <= about[a]] for named in (one, other))
-        if not first or not last or set(first) & set(last):
-            continue
-        ready = max(last, key=lambda a: work[a]["due_date"])
+        if first and last and not set(first) & set(last):
+            found.append((s, first, last))
+    return found
+
+
+def _waits(doc: Doc, sentences: list[Any], said: list[str]) -> None:
+    """“The portal depends on the new system”: all the portal's work waits for the last of the system's, not only the piece the model picked."""
+    due = {n["id"]: n["due_date"] for n in doc["nodes"] if n["node"] == "Action"}
+    waits = {(e[0], e[2]) for e in doc["edges"] if e[1] == "depends_on"}
+    for s, first, last in _resting(doc, sentences):
+        ready = max(last, key=lambda a: due[a])
         for a in first:
-            if (a, ready) not in waits and not reaches(ready, a, set()):
+            if (a, ready) not in waits and not _reaches(waits, ready, a):
                 waits.add((a, ready))
                 doc["edges"].append([a, "depends_on", ready, {}])
                 said.append(f"{a} waits for {ready}: “{s.text}”")
@@ -237,12 +246,52 @@ def _starts(doc: Doc, where: Where, sentences: list[Any], facts: Callable) -> No
         n["start_date"] = min(n["due_date"], max([today, *ready]))
 
 
+# ---- what the plan already says ----------------------------------------------------------------------------------
+_LEADS = re.compile(r"(?P<who>[A-Z][\w'-]+(?: [A-Z][\w'-]+)?)(?: is|'s| will(?: be)?)? (?:leads?|leading|runs?|running|owns?|owning|manag(?:es?|ing)|handl(?:es?|ing)|in charge of|responsible for) "
+                    r"(?:it|this|that|them|these|both)[.!]?")
+
+
+def covered(doc: Doc, where: Where, sentences: list[Any]) -> None:
+    """Sentences that the model used for nothing, though the plan says the same, are counted to the elements that say it: “Ines is leading it” after a sentence
+    whose work Ines owns, “the portal depends on the new system” where all the portal's work waits for the system's,
+    and what follows a label (“Oslo. We open a hub there in September.”) when the work the model credited to the label says it. Nobody needs to be asked about them."""
+    used = {n for ns in where.values() for n in ns}
+    nodes = {n["id"]: n for n in doc["nodes"]}
+    waits = {(e[0], e[2]) for e in doc["edges"] if e[1] == "depends_on"}
+    more: dict[int, list[str]] = {}
+    for s in sentences:
+        if s.n in used or not (m := _LEADS.fullmatch(s.text)):
+            continue
+        before = next((p.n for p in reversed(sentences[:s.n - 1]) if p.paragraph == s.paragraph and p.n in used), None)
+        work = [i for i, ns in where.items() if before in ns and nodes.get(i, {}).get("node") in ("Plan", "Action")]
+        if work and all(str(nodes[i].get("owner") or "").split()[:1] == m["who"].split()[:1] for i in work):
+            more[s.n] = work
+    for s, first, last in _resting(doc, sentences):
+        ready = max(last, key=lambda a: nodes[a]["due_date"])
+        if s.n not in used and all(_reaches(waits, a, ready) for a in first):
+            more[s.n] = first
+    for label, s in zip(sentences, sentences[1:]):
+        if label.n not in used or s.n in used or s.paragraph != label.paragraph or len(label.text.split()) > 3 or not label.text.endswith("."):
+            continue
+        months = {i for i, name in enumerate(_MONTHS, 1) if re.search(rf"\b{name}\b", s.text, re.I)}
+        for i in [i for i, ns in where.items() if label.n in ns and nodes.get(i, {}).get("node") == "Action"]:
+            n = nodes[i]
+            numbers = set(re.findall(r"\d[\d,.]*\d|\d", s.text)) - {str(int(n["due_date"][8:]))}
+            if len(_words(n["description"]) & _words(s.text)) > 1 and (months or numbers) and months <= {int(n["due_date"][5:7])} \
+                    and numbers <= set(re.findall(r"\d[\d,.]*\d|\d", n["description"])) and not re.search(r"[$€£%]", s.text):
+                more.setdefault(s.n, []).append(i)
+    for n, ids in more.items():
+        for i in ids:
+            where[i] = sorted({*where.get(i, []), n})
+
+
 # ---- what a model leaves out ------------------------------------------------------------------------------------
 _RISKY = re.compile(r"\b(?:risks?|threats?|worr(?:y|ies)|concerns?|sink us|go(?:es)? wrong|keeps? (?:me|us) up)\b", re.I)
 _RISK = re.compile(r"\briding on\b|\bsingle point of failure\b|\b(?:biggest|main|key|real|greatest|largest|only) (?:risk|worry|concern|threat)\b|\brisks? (?:is|are|here)\b"
                    r"|\bI(?:'m| am)? (?:\w+ )?worr(?:y|ied)\b|\bwe(?:'re| are)? (?:\w+ )?worr(?:y|ied)\b|\bcould (?:\w+ )?(?:sink|derail|threaten|jeopardi[sz]e)\b"
                    r"|\b(?:too|very|heavily|overly) (?:dependent|reliant) on\b|\bstretched (?:too )?thin\b", re.I)
 _CALM = re.compile(r"\b(?:no|not|never|without|low|little|isn't|aren't|don't|doesn't) (?:\w+ ){0,2}(?:risks?|worr\w+|concern\w*|threats?)\b", re.I)
+_MONTHS = "january february march april may june july august september october november december".split()
 _DAYS = "monday tuesday wednesday thursday friday saturday sunday".split()
 _DAY = "|".join(_DAYS)
 _NTH = {"first": 0, "second": 1, "third": 2, "fourth": 3, "last": -1}

@@ -205,3 +205,40 @@ def test_when_something_that_repeats_comes_round_next():
     assert on("the first Monday of the month", "2027-12-20") == "2028-01-03" and on("every Friday") == "2027-01-15" and on("weekly") == "2027-01-15"
     assert on("each month") == "2027-01-31" and on("monthly", "2027-01-31") == "2027-02-28" and on("monthly", "2027-12-31") == "2028-01-31"
     assert on("quarterly") == "2027-03-31" and on("every quarter", "2027-12-31") == "2028-03-31" and on("by the end of March") == "None"
+
+
+def test_nobody_is_asked_what_the_plan_already_says():
+    memo = MEMO.replace("The sites open by August 31, 2027.", "The sites open by August 31, 2027. Ines is running it.") + """
+Bo will own this. The staff budget is $900,000, though Cleo asked for $950,000.
+
+The new site starts early. Cleo is leading it.
+
+The new site depends on the leases being signed.
+"""
+    lead = lambda who: reply(nodes=[{"id": "P2", "node": "Plan", "name": "Leases", "owner": who}])
+    def left(raw):
+        raw["nodes"] = [{**n, "owner": "Ines Roy"} if n["id"] == "A2" else n for n in raw["nodes"]]
+        raw["provenance"] = {k: [n + (n > 3) for n in v] for k, v in raw["provenance"].items()}  # one sentence was put in after the third
+        raw["edges"].append(["P2", "decomposed_into", "A1", {}])
+        r = ingest_text(memo, client=Says(raw))
+        return r, {d.sentence: d.reason for d in r.report.review}
+    r, open_ = left(lead("Ines Roy"))
+    assert 4 not in open_ and r.report.provenance["A2"] == [3, 4]
+    assert 11 in open_ and 14 in open_  # nothing before it says who, or the plan does not
+    assert open_[12] == "holds figures that are not in the plan: $950,000"
+    assert 15 not in open_ and 15 in r.report.provenance["A3"]
+
+
+def test_a_sentence_is_not_both_used_and_discarded():
+    r, *_ = read(reply(discards=[{"sentence": 2, "category": "low_value", "reason": "already in A1"}]))
+    assert not r.report.discards and 2 not in {d.sentence for d in r.report.review}
+
+
+def test_what_follows_a_label_is_not_asked_about_when_the_labelled_work_says_it():
+    memo = MEMO + "\nOslo. We open a second depot in Oslo in September.\n\nBergen. We open 3 depots in Bergen in October.\n"
+    work = lambda i, s, b: {"id": i, "node": "Action", "description": s, "start_date": "2027-01-11", "due_date": b}
+    raw = reply(nodes=[work("A6", "Open Oslo depot", "2027-09-30"), work("A7", "Open Bergen depots", "2027-10-31")], provenance={"A6": [10], "A7": [12]})
+    r = ingest_text(memo, client=Says(raw))
+    open_ = {d.sentence: d.reason for d in r.report.review}
+    assert 11 not in open_ and r.report.provenance["A6"] == [10, 11]
+    assert 13 in open_  # the plan does not say that there are three

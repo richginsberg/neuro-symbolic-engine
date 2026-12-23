@@ -26,7 +26,7 @@ from .expr import Term, parse
 from .heuristics import _schema_text, extract_json
 from .linking import complete
 from .ontology import EDGE_TYPES, schema
-from .steady import left_out, settle as steady, swapped, tidy
+from .steady import covered, left_out, settle as steady, swapped, tidy
 from .revise import RULES, carry, find_patch, merge, question
 from .review import DismissError, IngestError, dismiss as settle
 from .store import StoreError, canonical
@@ -213,12 +213,17 @@ def commitment(text: str) -> bool:
     return bool(RESOLVE.search(text)) and not (OBSOLETE.search(text) or HEARSAY.search(text))
 
 
-def why_review(text: str) -> str:
+def why_review(text: str, plan: Any = ()) -> str:
+    """`plan` holds the figures in the plan. Only sums of money are looked up there: a small number can be there and mean something else."""
     if binding(text):
         return "binding language that was not compiled"
     if commitment(text) and not loose_figures(text):
         return "reads like a decision, rule or change that was not compiled"
-    return f"holds figures that are not in the plan: {', '.join(loose_figures(text))}" if loose_figures(text) else "not accounted for"
+    figures = loose_figures(text)
+    gone = [f for f in figures if not ("$" in f and (v := quantity(f)) is not None and v >= 1000 and v in plan)]
+    if figures and not gone:
+        return "its figures are in the plan, but the sentence is not accounted for"
+    return f"holds figures that are not in the plan: {', '.join(gone)}" if gone else "not accounted for"
 
 
 # ---- results ------------------------------------------------------------------------------------------------
@@ -664,7 +669,8 @@ def account(text: str, sentences: list[Sentence], year: int, doc: dict[str, Any]
     compiled = sorted({n for where in provenance.values() for n in where})
     known = {d.sentence for d in discards} | set(compiled)
     left = {n: f"the rule “{what}” was left out: the model wrote it as {why}" for what, where, why in refused for n in where}
-    review = [Discard(s.n, "review", left.get(s.n) or why_review(s.text), s.text) for s in sentences if s.n not in known]
+    held = _leaves([doc["nodes"], doc["edges"]])
+    review = [Discard(s.n, "review", left.get(s.n) or why_review(s.text, held), s.text) for s in sentences if s.n not in known]
     missing, missing_from = [], []
     budgeted = any(x["node"] == "Resource" and x.get("type") == "budget" for x in doc["nodes"])
     for n in compiled:
@@ -877,10 +883,10 @@ def _compile(text: str, sentences: list[Sentence], y: int, raw: dict[str, Any], 
     inferred = _spent_once(doc)
     settled, guessed = steady(doc, where, sentences, facts)
     open_rules = {n for _, source, _ in refused for n in source}
-    before = {n for ns in where.values() for n in ns}
     author = split(text)[1].get("From", "").split(",")[0].strip()
+    covered(doc, where, sentences)
     found = left_out(doc, where, sentences, author, {d.sentence for d in discards}, lambda s: bool(OBSOLETE.search(s) or HEARSAY.search(s)) or any(s == sentences[n - 1].text for n in open_rules))
-    discards = [d for d in discards if d.sentence in before or not any(d.sentence in ns for ns in where.values())]
+    discards = [d for d in discards if not any(d.sentence in ns for ns in where.values())]  # what the plan holds is not discarded
     inferred += settled + found + complete(doc)
     _mark_estimates(doc, where, sentences, y)
     graph = _leaves([doc["nodes"], doc["edges"]])
