@@ -94,6 +94,7 @@ Nothing is applied until you pass the change to `hpu.adopt(12, draft.change)`; r
 A model reads the same memo a little differently each time. Fixed rules in `hpu/steady.py` make the calls it wavers on: when work starts, what waits for what
 when one project depends on another, and which spending the memo really states. A goal link the memo does not state is kept apart, for a person to confirm. A plan also keeps the model's
 reading: pass it as `before` to `ingest_text` with a new version of the memo, and the model is asked only about the sentences that changed (`hpu/revise.py`).
+They also keep what a model tends to drop: a risk the memo names is kept as an assumption of the plans it bears on, and work that repeats becomes an action due the next time it comes round.
 
 Memos seldom say which work serves which goal. `hpu.loose_work()` lists the actions that serve none, with the goal the plan itself points to where there is
 one, `hpu.suggest_links(client)` asks a model about them, and `hpu.connect({"A3": "O1"})` makes the links a person agrees with. A link never carries a figure

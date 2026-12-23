@@ -1,7 +1,8 @@
+import datetime as dt
 import json
 
 from hpu import ingest_text
-from hpu.steady import swapped
+from hpu.steady import next_time, swapped
 
 MEMO = """Date: January 11, 2027
 
@@ -146,3 +147,61 @@ def test_a_goal_has_the_measure_it_names():
     extra = {"nodes": [{"id": "M3", "node": "Metric", "name": "Site budget", "unit": "USD", "current_value": 600000}], "edges": [["O2", "measured_by", "M3", {}]], "provenance": {"M3": [6]}}
     _, _, _, edges = read(reply(**extra))
     assert [b for a, k, b in edges if a == "O2" and k == "measured_by"] == ["M2"]
+
+
+MORE = MEMO.replace("Date:", "From: Ada Holt, Operations\nDate:") + """
+We'll look at the figures together on the first Monday of each month. I'll send a short note every Friday. Omar will hire a fitter soon.
+
+## What could go wrong
+
+There's a lot riding on Ines. She signs the leases and trains the fitters.
+
+We are not worried about parking. The old survey said demand was falling, but that is out of date.
+
+Things that could sink us
+
+## Closing
+
+The biggest risk is the staff budget. Thanks, everyone.
+"""
+
+
+def test_risks_and_repeating_work_that_the_model_left_out_are_kept():
+    nodes = [{"id": "P1", "node": "Plan", "name": "Growth"}, {"id": "P2", "node": "Plan", "name": "Leases", "owner": "Ines Roy"}, {"id": "P3", "node": "Plan", "name": "Staff"}]
+    raw = reply(discards=[{"sentence": 13, "category": "low_value", "reason": "commentary"}, {"sentence": 14, "category": "low_value", "reason": "commentary"}, {"sentence": 15, "category": "low_value", "reason": "colour"}, {"sentence": 16, "category": "low_value", "reason": "old"}, {"sentence": 19, "category": "low_value", "reason": "thanks"}])
+    raw["nodes"] = [n for n in raw["nodes"] if n["id"] != "P1"] + nodes
+    r = ingest_text(MORE, client=Says(raw))
+    new = {n["id"]: n for n in r.document["nodes"]}
+    a, b = new["A6"], new["A7"]
+    assert (a["description"], a["due_date"], a.get("owner")) == ("Look at the figures together on the first Monday of each month", "2027-02-01", None)
+    assert (b["description"], b["due_date"], b["owner"]) == ("Send a short note every Friday", "2027-01-15", "Ada Holt")
+    assert new["H1"]["statement"] == "There's a lot riding on Ines. She signs the leases and trains the fitters." and new["H2"]["statement"] == "The biggest risk is the staff budget."
+    assert [e[:3] for e in r.document["edges"] if e[1] == "assumes"] == [["P2", "assumes", "H1"], ["P3", "assumes", "H2"]] and "H3" not in new
+    assert [d.sentence for d in r.report.discards] == [15, 16, 19]  # what is now in the plan is no longer discarded
+    assert 12 in {d.sentence for d in r.report.review} and any(x.startswith("H1 is a risk the memo names") for x in r.report.inferred)
+
+
+def test_ordinary_sentences_are_not_taken_for_risks_or_repeating_work():
+    calm = ["Revenue will grow in every month of the year.", "We will grow revenue by 3% each quarter.", "Customers will hear from us every week.", "We won't meet every Friday any more.", "We will not meet monthly.",
+            "We were open every Friday last year.", "There is no risk in this for the team.", "The risk of rain was low that day.", "Risk management reports to Ines.", "I am not worried about the site.", "We will be there every Monday."]
+    for text in calm:
+        raw = reply(nodes=[{"id": "P2", "node": "Plan", "name": "Leases", "owner": "Ines Roy"}])
+        r = ingest_text(MEMO + "\n" + text + "\n", client=Says(raw))
+        assert not {"A6", "H1"} & {n["id"] for n in r.document["nodes"]}, text
+    r = ingest_text(MEMO + "\nInes will call the landlord every Monday.\n", client=Says(reply(nodes=[{"id": "P2", "node": "Plan", "name": "Leases", "owner": "Ines Roy"}])))
+    assert next(n for n in r.document["nodes"] if n["id"] == "A6").items() >= {"owner": "Ines Roy", "due_date": "2027-01-18", "description": "Call the landlord every Monday"}.items()
+
+
+def test_a_sentence_the_model_used_is_not_added_again():
+    raw = reply(nodes=[{"id": "A6", "node": "Action", "description": "Review", "start_date": "2027-01-11", "due_date": "2027-02-01"}], provenance={"A6": [10, 11], "P1": [11, 13, 14, 16, 17, 18]})
+    r = ingest_text(MORE, client=Says(raw))
+    assert not {"A7", "H1"} & {n["id"] for n in r.document["nodes"]}
+
+
+def test_when_something_that_repeats_comes_round_next():
+    on = lambda text, day="2027-01-08": str(next_time(text, dt.date.fromisoformat(day)))
+    assert on("the first Monday meeting of each month") == "2027-02-01" and on("the first Monday of each month", "2027-01-03") == "2027-01-04"
+    assert on("the last Friday of every month") == "2027-01-29" and on("the third Tuesday of each month", "2027-11-30") == "2027-12-21"
+    assert on("the first Monday of the month", "2027-12-20") == "2028-01-03" and on("every Friday") == "2027-01-15" and on("weekly") == "2027-01-15"
+    assert on("each month") == "2027-01-31" and on("monthly", "2027-01-31") == "2027-02-28" and on("monthly", "2027-12-31") == "2028-01-31"
+    assert on("quarterly") == "2027-03-31" and on("every quarter", "2027-12-31") == "2028-03-31" and on("by the end of March") == "None"

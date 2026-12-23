@@ -26,7 +26,7 @@ from .expr import Term, parse
 from .heuristics import _schema_text, extract_json
 from .linking import complete
 from .ontology import EDGE_TYPES, schema
-from .steady import settle as steady, swapped, tidy
+from .steady import left_out, settle as steady, swapped, tidy
 from .revise import RULES, carry, find_patch, merge, question
 from .review import DismissError, IngestError, dismiss as settle
 from .store import StoreError, canonical
@@ -876,9 +876,13 @@ def _compile(text: str, sentences: list[Sentence], y: int, raw: dict[str, Any], 
     facts = lambda ns: _said(" ".join(s.text for s in sentences if not ns or s.n in ns), y)
     inferred = _spent_once(doc)
     settled, guessed = steady(doc, where, sentences, facts)
-    inferred += settled + complete(doc)
-    _mark_estimates(doc, where, sentences, y)
     open_rules = {n for _, source, _ in refused for n in source}
+    before = {n for ns in where.values() for n in ns}
+    author = split(text)[1].get("From", "").split(",")[0].strip()
+    found = left_out(doc, where, sentences, author, {d.sentence for d in discards}, lambda s: bool(OBSOLETE.search(s) or HEARSAY.search(s)) or any(s == sentences[n - 1].text for n in open_rules))
+    discards = [d for d in discards if d.sentence in before or not any(d.sentence in ns for ns in where.values())]
+    inferred += settled + found + complete(doc)
+    _mark_estimates(doc, where, sentences, y)
     graph = _leaves([doc["nodes"], doc["edges"]])
     excused = [d for d in discards if d.sentence not in open_rules and _excused(d, graph, y)]  # the rest go to review
     result = account(text, sentences, y, doc, where, excused, inferred, "llm", refused)

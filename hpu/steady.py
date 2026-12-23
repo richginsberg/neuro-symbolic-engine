@@ -4,6 +4,7 @@ serves, when it starts, what it costs) fall differently each time. Here fixed ru
 `facts(ids)` gives the dates and amounts in the sentences behind these elements."""
 from __future__ import annotations
 
+import datetime as dt
 import re
 from typing import Any, Callable
 
@@ -234,3 +235,86 @@ def _starts(doc: Doc, where: Where, sentences: list[Any], facts: Callable) -> No
             continue
         ready = [nodes[b]["due_date"] for a, t, b, *_ in doc["edges"] if t == "depends_on" and a == n["id"] and nodes.get(b, {}).get("node") == "Action"]
         n["start_date"] = min(n["due_date"], max([today, *ready]))
+
+
+# ---- what a model leaves out ------------------------------------------------------------------------------------
+_RISKY = re.compile(r"\b(?:risks?|threats?|worr(?:y|ies)|concerns?|sink us|go(?:es)? wrong|keeps? (?:me|us) up)\b", re.I)
+_RISK = re.compile(r"\briding on\b|\bsingle point of failure\b|\b(?:biggest|main|key|real|greatest|largest|only) (?:risk|worry|concern|threat)\b|\brisks? (?:is|are|here)\b"
+                   r"|\bI(?:'m| am)? (?:\w+ )?worr(?:y|ied)\b|\bwe(?:'re| are)? (?:\w+ )?worr(?:y|ied)\b|\bcould (?:\w+ )?(?:sink|derail|threaten|jeopardi[sz]e)\b"
+                   r"|\b(?:too|very|heavily|overly) (?:dependent|reliant) on\b|\bstretched (?:too )?thin\b", re.I)
+_CALM = re.compile(r"\b(?:no|not|never|without|low|little|isn't|aren't|don't|doesn't) (?:\w+ ){0,2}(?:risks?|worr\w+|concern\w*|threats?)\b", re.I)
+_DAYS = "monday tuesday wednesday thursday friday saturday sunday".split()
+_DAY = "|".join(_DAYS)
+_NTH = {"first": 0, "second": 1, "third": 2, "fourth": 3, "last": -1}
+_EVERY = re.compile(rf"\b(?:(?P<nth>{'|'.join(_NTH)}) (?P<day>{_DAY})(?: \w+)? (?:of|in) (?:each|every|the) month|(?:each|every) (?P<weekday>{_DAY})"
+                    r"|(?P<month>(?:each|every) month|monthly)|(?P<week>(?:each|every) week|weekly)|(?P<quarter>(?:each|every) quarter|quarterly))\b", re.I)
+_WILL = re.compile(r"(?P<who>I|[Ww]e|[A-Z][\w-]+(?: [A-Z][\w-]+)?)(?:'ll| will)(?! (?:not|never|no longer|have|be|probably|likely)\b) (?P<what>\w.*)")
+
+
+def next_time(text: str, today: dt.date) -> dt.date | None:
+    """The first day after `today` on which something that repeats is due: “the first Monday of each month”, “every Friday”, “monthly” (by the month's end)."""
+    if not (m := _EVERY.search(text)):
+        return None
+    ends = lambda y, mo: dt.date(y + mo // 12, mo % 12 + 1, 1) - dt.timedelta(days=1)  # the last day of month `mo`, which may run past 12
+    if m["nth"]:
+        for k in range(today.month, today.month + 3):
+            last, day, nth = ends(today.year, k), _DAYS.index(m["day"].lower()), _NTH[m["nth"].lower()]
+            first = last.replace(day=1)
+            due = last - dt.timedelta(days=(last.weekday() - day) % 7) if nth < 0 else first + dt.timedelta(days=(day - first.weekday()) % 7 + 7 * nth)
+            if due > today:
+                return due
+    if m["weekday"]:
+        return today + dt.timedelta(days=(_DAYS.index(m["weekday"].lower()) - today.weekday() - 1) % 7 + 1)
+    if m["week"]:
+        return today + dt.timedelta(days=7)
+    month = today.month if m["month"] else (today.month + 2) // 3 * 3
+    return due if (due := ends(today.year, month)) > today else ends(today.year, month + (1 if m["month"] else 3))
+
+
+def left_out(doc: Doc, where: Where, sentences: list[Any], author: str, dropped: set[int], spare: Callable[[str], bool]) -> list[str]:
+    """Risks and repeating work in sentences that the model used for nothing. A risk is kept in the memo's words as something the plans it bears on rest on;
+    repeating work is an action, due the next time it comes round. A sentence the model `dropped` for a reason has to name a risk itself;
+    for one it said nothing about, standing under a heading about risks is enough. `spare` says which sentences to leave alone. Returns what was added, in words."""
+    used, said = {n for ns in where.values() for n in ns}, []
+    ids = {n["id"] for n in doc["nodes"]}
+
+    def add(letter: str, source: list[int], **node: Any) -> str:
+        new = next(f"{letter}{i}" for i in range(1, len(ids) + 2) if f"{letter}{i}" not in ids)
+        ids.add(new)
+        where[new] = source
+        doc["nodes"].append({"id": new, **node})
+        return new
+
+    free = [s for s in sentences if s.n not in used and not spare(s.text)]
+    try:
+        today = dt.date.fromisoformat(str(doc["meta"].get("as_of")))
+    except ValueError:
+        today = None
+    done, people = set(), {n["owner"].split()[0] for n in doc["nodes"] if str(n.get("owner") or "").strip()} | {"I", "We", "we"} | {author.split()[0] if author else "I"}
+    for s in free:
+        will = _WILL.match(s.text)
+        if not (today and will and (due := next_time(s.text, today))) or will["who"].split()[0] not in people or re.search(r"\d ?%|[$€£]\d", s.text):  # a figure to reach is a goal
+            continue
+        what = re.sub(r"\b(?:I|we)(?:'ll| will) ", "", will["what"]).rstrip(".!")
+        owner = {"i": author, "we": ""}.get(will["who"].lower(), will["who"])
+        owner = next((n["owner"] for n in doc["nodes"] if owner and str(n.get("owner") or "").split()[:1] == [owner]), owner)
+        a = add("A", [s.n], node="Action", description=what[0].upper() + what[1:], start_date=str(today), due_date=str(due), **({"owner": owner} if owner else {}))
+        done.add(s.n)
+        said.append(f"{a} repeats, and is due next on {due}: “{s.text}”")
+
+    plans = [n for n in doc["nodes"] if n["node"] == "Plan"]
+    risky = lambda s: s.n not in done and len(s.text.split()) > 4 and s.text[-1] in ".!?)\"”" and not _CALM.search(s.text) and bool(_RISK.search(s.text) or s.n not in dropped and _RISKY.search(s.section))
+    groups: list[list[Any]] = []
+    for s in free if plans else []:
+        if groups and groups[-1][-1].n == s.n - 1 and groups[-1][-1].paragraph == s.paragraph and s.n not in done and (risky(s) or _RISKY.search(s.section)):
+            groups[-1].append(s)  # what follows a risk explains it
+        elif risky(s):
+            groups.append([s])
+    for g in groups:
+        text = " ".join(s.text for s in g)
+        led = [p["id"] for p in plans if p.get("owner") and re.search(rf"\b{re.escape(p['owner'].split()[0])}\b", text)]
+        named = led or [p["id"] for p in plans if _words(p["name"]) & _words(text)] or [p["id"] for p in plans]
+        h = add("H", [s.n for s in g], node="Assumption", statement=text)
+        doc["edges"] += [[p, "assumes", h, {}] for p in named]
+        said.append(f"{h} is a risk the memo names, kept with {', '.join(named)}")
+    return said
