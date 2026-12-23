@@ -92,7 +92,8 @@ invented and only that model was tried. `hpu.reopen([12], "why")` sends a discar
 Nothing is applied until you pass the change to `hpu.adopt(12, draft.change)`; rolling that back opens the sentence again.
 
 A model reads the same memo a little differently each time. Fixed rules in `hpu/steady.py` make the calls it wavers on: when work starts, what waits for what
-when one project depends on another, and which spending the memo really states. A goal link the memo does not state is kept apart, for a person to confirm.
+when one project depends on another, and which spending the memo really states. A goal link the memo does not state is kept apart, for a person to confirm. A plan also keeps the model's
+reading: pass it as `before` to `ingest_text` with a new version of the memo, and the model is asked only about the sentences that changed (`hpu/revise.py`).
 
 Memos seldom say which work serves which goal. `hpu.loose_work()` lists the actions that serve none, with the goal the plan itself points to where there is
 one, `hpu.suggest_links(client)` asks a model about them, and `hpu.connect({"A3": "O1"})` makes the links a person agrees with. A link never carries a figure

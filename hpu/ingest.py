@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import datetime as dt
 import gzip
+import hashlib
 import json
 import re
 from dataclasses import MISSING, asdict, dataclass, field
@@ -26,6 +27,7 @@ from .heuristics import _schema_text, extract_json
 from .linking import complete
 from .ontology import EDGE_TYPES, schema
 from .steady import settle as steady, swapped, tidy
+from .revise import RULES, carry, merge, question
 from .review import DismissError, IngestError, dismiss as settle
 from .store import StoreError, canonical
 
@@ -308,13 +310,14 @@ class Ingested:
     document: dict[str, Any]
     report: CompressionReport
     sentences: list[Sentence]
+    reading: dict[str, Any] | None = None  # what a model answered, to read a later version of the text with (see revise.py)
 
     def dismiss(self, sentences: Any, actor: str | None = None, note: str = "") -> "Ingested":
         """This result with some open sentences settled by a person. Nothing is extracted again."""
         rec = settle(asdict(self.report), sentences, actor, note)
         for k in ("discards", "review"):
             rec[k] = [Discard(**d) for d in rec[k]]
-        return Ingested(self.document, CompressionReport(**rec), self.sentences)
+        return Ingested(self.document, CompressionReport(**rec), self.sentences, self.reading)
 
     def hpu(self, **options) -> HPU:
         """The plan, carrying its ingestion record: saving the plan saves both."""
@@ -687,12 +690,16 @@ def _in_graph(d: Discard, backend: str) -> bool:
     return backend == "patterns" and d.reason.startswith(("restates", "superseded"))
 
 
-def _second_opinion(decider: Any, discards: list[Discard], review: list[Discard], backend: str) -> tuple[dict, list[Discard], list[Discard]]:
+def _second_opinion(decider: Any, discards: list[Discard], review: list[Discard], backend: str, reading: dict[str, Any] | None = None) -> tuple[dict, list[Discard], list[Discard]]:
     """Ask a decision model whether each discard is really a commitment. It can only send sentences to review,
     never clear one: for those already there, its answer is shown to the person who decides."""
     ask = {d.sentence: d.text for d in sorted(discards + review, key=lambda d: d.sentence) if not _in_graph(d, backend)}
     if hasattr(decider, "second_look"):
-        looks = decider.second_look(ask)
+        held = {int(n): tuple(v) for n, v in (reading or {}).get("looks", {}).items()}
+        held |= decider.second_look({n: text for n, text in ask.items() if n not in held})
+        if reading is not None:
+            reading["looks"] = {str(n): list(v) for n, v in sorted(held.items())}
+        looks = {n: held[n] for n in ask if n in held}
         said = {n: "second look: " + (("" if p == 1 else "may commit to something: " if p else "no commitment: ") + why if why
                                       else ("a commitment" if p == 1 else "may be a commitment" if p else "no commitment")) for n, (p, why) in looks.items()}
         scores = {n: p for n, (p, _) in looks.items()}
@@ -718,12 +725,13 @@ def ingest(source: str | Path, client: Any = None, rounds: int = 3, dismiss: Any
     return ingest_text(text, client, rounds, dismiss, decider)
 
 
-def ingest_text(text: str, client: Any = None, rounds: int = 3, dismiss: Any = (), decider: Any = None) -> Ingested:
-    """Like `ingest`, but the argument is always the memo itself. This never opens a file."""
-    result = _with_patterns(text) if client is None else _with_model(text, client, rounds)
+def ingest_text(text: str, client: Any = None, rounds: int = 3, dismiss: Any = (), decider: Any = None, before: dict[str, Any] | None = None) -> Ingested:
+    """Like `ingest`, but the argument is always the memo itself. This never opens a file. `before` is the `reading` of an earlier version of this memo:
+    then the model is asked only about what changed since."""
+    result = _with_patterns(text) if client is None else _with_model(text, client, rounds, before)
     if decider is not None:
         r = result.report
-        r.second_opinion, r.discards, r.review = _second_opinion(decider, r.discards, r.review, r.backend)
+        r.second_opinion, r.discards, r.review = _second_opinion(decider, r.discards, r.review, r.backend, result.reading)
     dismiss = frozenset(dismiss)
     return result.dismiss(dismiss) if dismiss else result
 
@@ -794,7 +802,7 @@ def _mark_estimates(doc: dict[str, Any], where: dict[str, list[int]], sentences:
                 attrs[0]["estimated"] = True
 
 
-def _with_model(text: str, client: Any, rounds: int) -> Ingested:
+def _with_model(text: str, client: Any, rounds: int, before: dict[str, Any] | None = None) -> Ingested:
     sentences, header = split(text)
     year = re.search(r"\b(20\d\d)\b", header.get("Date", text))
     system = ("Compile the numbered sentences into a typed plan graph. Reply with only one JSON object: "
@@ -815,44 +823,67 @@ def _with_model(text: str, client: Any, rounds: int) -> Ingested:
               "A Constraint's limit must be the one its sentence gives. A rule that no expression states exactly, such as an approval, a share of something "
               "the plan does not measure, or a period to avoid, is never a Constraint with some other limit. It is an Assumption in the memo's words, "
               'with edge ["P1", "assumes", "H1", {}] from the plan it bears on.\n' + _schema_text())
-    task, feedback, last = "\n".join(f"[{s.n}] {s.text}" for s in sentences), "", ""
-    for turn in range(rounds):
-        answer = client.complete(system, f"{canonical(header)}\n{task}{feedback}")
+    y, asked = int(year[1]) if year else dt.date.today().year, hashlib.sha256(system.encode()).hexdigest()
+    task = f"{canonical(header)}\n" + "\n".join(f"[{s.n}] {s.text}" for s in sentences)
+
+    def build(raw: Any, final: bool, looks: dict[int, tuple[float, str]]) -> Ingested:
+        if not isinstance(raw, dict):
+            raise IngestError("the reply must be one JSON object")
+        reading = {"text": text, "asked": asked, "answer": json.loads(json.dumps(raw)), "looks": {str(n): list(v) for n, v in looks.items()}}
+        result = _compile(text, sentences, y, raw, final)
+        result.reading = reading
+        return result
+
+    if before is not None and (old := carry(before, text, sentences, asked)):
+        if old.same:
+            return build(old.answer, True, old.looks)
         try:
-            raw = extract_json(answer)
-            if not isinstance(raw, dict):
-                raise IngestError("the reply must be one JSON object")
-            count = len(sentences)
-            where = {str(k): [int(n) for n in v] for k, v in raw.get("provenance", {}).items()}
-            discards = [Discard(int(d["sentence"]), d["category"], str(d["reason"]), sentences[int(d["sentence"]) - 1].text)
-                        for d in raw.get("discards", []) if 1 <= int(d["sentence"]) <= count]
-            if any(d.category not in CATEGORIES for d in discards) or any(not 1 <= n <= count for v in where.values() for n in v):
-                raise IngestError("unknown category or sentence number")
-            doc = {"meta": raw.get("meta") or {}, "nodes": raw["nodes"], "edges": raw.get("edges", [])}
-            y = int(year[1]) if year else dt.date.today().year
-            tidy(doc)
-            refused = _checked_rules(doc, where, sentences, y)
-            for o, m, other in swapped(doc, where):
-                if turn < rounds - 1:
-                    raise IngestError(f"{o} is measured by {m}, but {m} comes from the sentences of {other}. Give each objective a Metric of its own, with the current_value its own sentences state")
-                doc["edges"] = [[other, *e[1:]] if e[:3] == [o, "measured_by", m] else e for e in doc["edges"]]
-            facts = lambda ns: _said(" ".join(s.text for s in sentences if not ns or s.n in ns), y)
-            inferred = _spent_once(doc)
-            settled, guessed = steady(doc, where, sentences, facts)
-            inferred += settled + complete(doc)
-            _mark_estimates(doc, where, sentences, y)
-            open_rules = {n for _, source, _ in refused for n in source}
-            graph = _leaves([doc["nodes"], doc["edges"]])
-            excused = [d for d in discards if d.sentence not in open_rules and _excused(d, graph, y)]  # the rest go to review
-            result = account(text, sentences, y, doc, where, excused, inferred, "llm", refused)
-            result.report.guessed = guessed
-            return result
-        except (ValueError, KeyError, TypeError, IndexError, StoreError) as err:
+            return _tries(client, system + RULES, task + question(old), 2, lambda raw, _: build(merge(old, raw), True, old.looks))
+        except IngestError:
+            pass  # read it as a new memo
+    return _tries(client, system, task, rounds, lambda raw, final: build(raw, final, {}))
+
+
+def _tries(client: Any, system: str, task: str, rounds: int, use: Any) -> Ingested:
+    feedback, last = "", ""
+    for turn in range(rounds):
+        answer = client.complete(system, task + feedback)
+        try:
+            return use(extract_json(answer), turn == rounds - 1)
+        except (ValueError, KeyError, TypeError, AttributeError, IndexError, StoreError) as err:
             last = str(err) or repr(err)
             # With its own answer in view the model mends it. Without, it starts again and forgets what was mended before.
             feedback = (f"\n\nYour last answer was:\n{answer[:40_000]}\n\nThat was rejected: {last}. Fix these problems, keep the rest, and reply with "
                         "the whole JSON object again.")
     raise IngestError(f"the model produced no valid graph after {rounds} tries: {last}")
+
+
+def _compile(text: str, sentences: list[Sentence], y: int, raw: dict[str, Any], final: bool) -> Ingested:
+    """The plan in a model's answer, checked and put in order. `final`: mend what would otherwise go back to the model."""
+    count = len(sentences)
+    where = {str(k): [int(n) for n in v] for k, v in raw.get("provenance", {}).items()}
+    discards = [Discard(int(d["sentence"]), d["category"], str(d["reason"]), sentences[int(d["sentence"]) - 1].text)
+                for d in raw.get("discards", []) if 1 <= int(d["sentence"]) <= count]
+    if any(d.category not in CATEGORIES for d in discards) or any(not 1 <= n <= count for v in where.values() for n in v):
+        raise IngestError("unknown category or sentence number")
+    doc = {"meta": raw.get("meta") or {}, "nodes": raw["nodes"], "edges": raw.get("edges", [])}
+    tidy(doc)
+    refused = _checked_rules(doc, where, sentences, y)
+    for o, m, other in swapped(doc, where):
+        if not final:
+            raise IngestError(f"{o} is measured by {m}, but {m} comes from the sentences of {other}. Give each objective a Metric of its own, with the current_value its own sentences state")
+        doc["edges"] = [[other, *e[1:]] if e[:3] == [o, "measured_by", m] else e for e in doc["edges"]]
+    facts = lambda ns: _said(" ".join(s.text for s in sentences if not ns or s.n in ns), y)
+    inferred = _spent_once(doc)
+    settled, guessed = steady(doc, where, sentences, facts)
+    inferred += settled + complete(doc)
+    _mark_estimates(doc, where, sentences, y)
+    open_rules = {n for _, source, _ in refused for n in source}
+    graph = _leaves([doc["nodes"], doc["edges"]])
+    excused = [d for d in discards if d.sentence not in open_rules and _excused(d, graph, y)]  # the rest go to review
+    result = account(text, sentences, y, doc, where, excused, inferred, "llm", refused)
+    result.report.guessed = guessed
+    return result
 
 
 def dump(result: Ingested, path: str | Path) -> None:
