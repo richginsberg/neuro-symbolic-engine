@@ -85,6 +85,7 @@ NUMBERS = {w: i for i, w in enumerate("zero one two three four five six seven ei
 DATE = rf"(?:{'|'.join(m.title() for m in MONTHS)}) \d{{1,2}}(?!\d)(?:, \d{{4}})?|\d{{4}}-\d\d-\d\d"
 SCALE = {"k": 1e3, "thousand": 1e3, "m": 1e6, "mn": 1e6, "million": 1e6, "b": 1e9, "bn": 1e9, "billion": 1e9}
 QTY = r"\$?\d+(?:,\d{3})*(?:\.\d+)?(?:(?i:[KMB]|MN|BN|[ -]?(?:thousand|million|billion))\b|%)?"
+MONEY = QTY.replace(r"\$?", r"\$", 1)
 COUNT = rf"(?:\d+|{'|'.join(NUMBERS)})"
 PERSON = r"[A-Z][\w'-]+ [A-Z][\w'-]+"
 CODE = r"(?:Project )?((?:[A-Z][\w-]*)(?: (?:[A-Z][\w-]*|of(?= [A-Z])))*)"
@@ -637,6 +638,21 @@ def _leaves(value: Any) -> set[Any]:
     return {value} if value is not None else set()
 
 
+def _worded(elements: list[Any], year: int, budgeted: bool) -> set[Any]:
+    """Figures kept in an element's own words, where it has no field for them. A goal or a limit has one, and an action has its dates, so there words
+    must not hide a wrong value. Money in an action's words is not checked against a budget, so it does not count when the plan has one."""
+    found: set[Any] = set()
+    for x in elements:
+        if not isinstance(x, dict):
+            continue
+        if x["node"] in ("Assumption", "Intent", "Strategy", "Plan"):
+            found |= _figures(f"{x.get('statement') or ''} {x.get('name') or ''}", year)
+        elif x["node"] == "Action":
+            said = re.sub(DATE, " ", x["description"])
+            found |= _figures(re.sub(MONEY, " ", said) if budgeted else said, year)
+    return found
+
+
 def account(text: str, sentences: list[Sentence], year: int, doc: dict[str, Any], provenance: dict[str, list[int]],
             discards: list[Discard], inferred: list[str], backend: str, refused: Any = ()) -> Ingested:
     """`refused` holds rules that were left out, as (statement, sentences, what was wrong). Their sentences stay open."""
@@ -647,11 +663,12 @@ def account(text: str, sentences: list[Sentence], year: int, doc: dict[str, Any]
     left = {n: f"the rule “{what}” was left out: the model wrote it as {why}" for what, where, why in refused for n in where}
     review = [Discard(s.n, "review", left.get(s.n) or why_review(s.text), s.text) for s in sentences if s.n not in known]
     missing, missing_from = [], []
+    budgeted = any(x["node"] == "Resource" and x.get("type") == "budget" for x in doc["nodes"])
     for n in compiled:
         ids = {i for i, where in provenance.items() if n in where}
         near = [x for x in doc["nodes"] if x["id"] in ids] + [e for e in doc["edges"] if e[0] in ids or e[2] in ids]
         gone = [(what, why) for what, where, why in refused if n in where]
-        have = _leaves(near).union(*(_figures(what, year) for what, _ in gone))
+        have = _leaves(near).union(_worded(near, year, budgeted), *(_figures(what, year) for what, _ in gone))
         for what, why in gone:
             missing.append(f"the rule “{what}” (the model wrote it as {why}) from sentence {n}: {sentences[n - 1].text}")
             missing_from.append(n)

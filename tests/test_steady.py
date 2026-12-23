@@ -119,3 +119,30 @@ def test_when_a_project_depends_on_another_all_its_work_waits():
     assert {("A3", "A1"), ("A4", "A1")} <= waits and ("A5", "A1") not in waits and ("A1", "A1") not in waits
     clash = [f for f in r.hpu().status().findings if f["rule"] == "A-SCHEDULE"]
     assert [f["subject"] for f in clash] == ["A3"]  # its beta is due before the leases are signed; the full site has time
+
+
+def test_a_plan_belongs_to_the_goals_its_work_serves():
+    _, _, _, edges = read(reply(edges=[["O2", "decomposed_into", "P1", {}], ["P1", "decomposed_into", "A1", {}], ["P1", "decomposed_into", "A2", {}]]))
+    assert [a for a, k, b in edges if k == "decomposed_into" and b == "P1"] == ["O1"]
+
+
+def test_goals_rank_alike_unless_the_memo_ranks_them():
+    doc = reply()
+    doc["nodes"] = [{**n, "priority": int(n["id"][1])} if n["node"] == "Objective" else n for n in doc["nodes"]]
+    assert "priority" not in read(doc)[2]["O1"] and "priority" not in read(doc)[2]["O2"]
+    ranked = ingest_text(MEMO.replace("It has $600,000.", "It has $600,000 and is our top priority."), client=Says(doc))
+    assert {n["id"]: n.get("priority") for n in ranked.document["nodes"] if n["node"] == "Objective"} == {"O1": None, "O2": 2}
+
+
+def test_who_asks_for_work_does_not_own_it():
+    doc = reply()
+    doc["nodes"] = [{**n, "owner": "Ines"} if n["id"] in ("A1", "A4") else n for n in doc["nodes"]]
+    r = ingest_text(MEMO.replace("A tracker is ready", "Ines is asking for a tracker"), client=Says(doc))
+    owner = {n["id"]: n.get("owner") for n in r.document["nodes"] if n["node"] == "Action"}
+    assert owner["A1"] == "Ines" and owner["A4"] is None and "A4 has no owner: Ines asked for it" in r.report.inferred
+
+
+def test_a_goal_has_the_measure_it_names():
+    extra = {"nodes": [{"id": "M3", "node": "Metric", "name": "Site budget", "unit": "USD", "current_value": 600000}], "edges": [["O2", "measured_by", "M3", {}]], "provenance": {"M3": [6]}}
+    _, _, _, edges = read(reply(**extra))
+    assert [b for a, k, b in edges if a == "O2" and k == "measured_by"] == ["M2"]

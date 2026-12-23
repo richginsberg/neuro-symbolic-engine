@@ -461,3 +461,24 @@ def test_one_budget_is_not_spent_twice_over():
     assert uses(5000, 5000) == ([], ["left out that A1, A2 each use all of R1"])
     assert uses(5000) == ([5000], [])  # one that uses it all stays
     assert uses(3000) == ([], ["left out that A1 uses 3,000 of R1: the memo does not say so"])
+
+
+def test_a_figure_kept_in_words_is_not_missing():
+    memo = ("Date: January 4, 2027\n\nMina signs the reseller deal by March 5, 2027 for $150,000. Anything over $50K needs approval. "
+            "If we have not landed 2 anchors by June 30, we stop.\n")
+    action = {"id": "A1", "node": "Action", "description": "Sign the reseller deal for $150,000", "start_date": "2027-01-04", "due_date": "2027-03-05"}
+    said = lambda i, s: {"id": i, "node": "Assumption", "statement": s}
+    def missing(*more, **over):
+        doc = {"meta": {"as_of": "2027-01-04"}, "nodes": [action | over, said("H1", "Anything over $50K needs approval"), said("H2", "If we have not landed 2 anchors by June 30, we stop"), *more],
+               "edges": [], "provenance": {"A1": [1], "H1": [2], "H2": [3]}, "discards": []}
+        return ingest(memo, Scripted(json.dumps(doc))).report.missing
+    assert missing() == []
+    budget = {"id": "R1", "node": "Resource", "name": "Program", "type": "budget", "capacity": 900000}
+    assert [m.split()[0] for m in missing(budget)] == ["150000"]  # nothing charges it to the budget
+    assert [m.split()[0] for m in missing(description="Sign it by March 5, 2027 for $150,000", due_date="2027-03-15")] == ["2027-03-05"]  # words do not excuse a wrong date
+
+
+def test_words_do_not_hide_a_wrong_target():
+    wrong = {**GRAPH, "nodes": [{**GRAPH["nodes"][0], "statement": "Reach $18M", "target_value": 1800000}], "discards": GRAPH["discards"][1:]}
+    r = ingest("Date: March 1, 2026\n\nWe reach $18M by 2026-12-15. Nice day.\n", Scripted(json.dumps({**wrong, "discards": [{"sentence": 2, "category": "zero_value", "reason": "weather"}]})))
+    assert [m.split()[0] for m in r.report.missing] == ["18000000"]

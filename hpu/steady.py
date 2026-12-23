@@ -12,6 +12,7 @@ from .ontology import EDGE_TYPES
 Doc, Where = dict[str, Any], dict[str, list[int]]
 COMMON = set("the and for per our all new customer customers client clients annual annually yearly monthly weekly quarterly total overall number count rate share level average gross net percent percentage".split())
 RESTS = re.compile(r"\b(?:depends?|depending|relies|rely|hinges?) (?:entirely |heavily )?(?:up)?on\b", re.I)
+RANKS = re.compile(r"\bpriorit|\b(?:most|more|less|least) important\b", re.I)
 STARTS = re.compile(r"\b(?:start|begin|began|kick|commenc|from|between)\w*", re.I)
 
 
@@ -36,7 +37,13 @@ def tidy(doc: Doc) -> None:
         if t in ("pursues", "realizes", "constrained_by") and a in kind and b in kind and (kind[a], kind[b]) not in EDGE_TYPES[t][0]:
             continue  # says nothing that is checked
         edges.append([a, t, b, attrs])
-    doc["edges"] = [e for i, e in enumerate(edges) if e[:3] not in [x[:3] for x in edges[:i]]]
+    edges = [e for i, e in enumerate(edges) if e[:3] not in [x[:3] for x in edges[:i]]]
+    text = {n["id"]: _words(f"{n.get('statement', '')} {n.get('name', '')}") for n in doc["nodes"]}
+    for o in [i for i, k in kind.items() if k == "Objective"]:  # a goal has one measure: the one it names, or else the first
+        measures = [e for e in edges if e[0] == o and e[1] == "measured_by"]
+        best = max(measures, key=lambda e: len(text[o] & text.get(e[2], set())), default=None)
+        edges = [e for e in edges if e not in measures or e is best]
+    doc["edges"] = edges
 
 
 def swapped(doc: Doc, where: Where) -> list[tuple[str, str, str]]:
@@ -53,6 +60,9 @@ def settle(doc: Doc, where: Where, sentences: list[Any], facts: Callable[[list[i
     """Returns what was changed, in words, and the goals the model guessed for work: action -> {"goal", "why"}."""
     said = _restated(doc, where, sentences, facts)
     guessed = _links(doc, where, sentences, said)
+    _belongs(doc)
+    _ranks(doc, where, sentences)
+    _asked(doc, where, sentences, said)
     _waits(doc, sentences, said)
     _spending(doc, where, facts, said)
     _twice(doc, said)
@@ -124,6 +134,33 @@ def _links(doc: Doc, where: Where, sentences: list[Any], said: list[str]) -> dic
             guessed.pop(a, None)
             said.append(f"{a} supports {near[0]}: they are in the same paragraph")
     return {a: g for a, g in guessed.items() if a not in serving}
+
+
+def _belongs(doc: Doc) -> None:
+    """A plan is part of a goal when some of its work serves that goal. `complete` adds the links that follow from this; the model's others go."""
+    parts = lambda p: {e[2] for e in doc["edges"] if e[0] == p and e[1] == "decomposed_into"}
+    goals = {n["id"] for n in doc["nodes"] if n["node"] == "Objective"}
+    serves = {(e[0], e[2]) for e in doc["edges"] if e[1] == "supports"}
+    doc["edges"] = [e for e in doc["edges"] if not (e[1] == "decomposed_into" and e[0] in goals and (work := parts(e[2])))
+                    or any((a, e[0]) in serves for a in work)]
+
+
+def _ranks(doc: Doc, where: Where, sentences: list[Any]) -> None:
+    """Goals rank alike unless the memo says otherwise near them. The order they are listed in is not a ranking."""
+    for n in doc["nodes"]:
+        if n["node"] == "Objective" and where.get(n["id"]) and not any(RANKS.search(sentences[i - 1].text) for i in _around(where, sentences, n["id"])):
+            n.pop("priority", None)
+
+
+def _asked(doc: Doc, where: Where, sentences: list[Any], said: list[str]) -> None:
+    """“Dev is asking for a board version”: Dev wants it, which does not make Dev the one who does it."""
+    for n in doc["nodes"]:
+        if n["node"] != "Action" or not str(n.get("owner") or "").strip():
+            continue
+        name = re.escape(n["owner"].split()[0])
+        own = " ".join(sentences[i - 1].text for i in where.get(n["id"], []))
+        if re.search(rf"\b{name}\b", own) and not re.search(rf"\b{name}\b", re.sub(rf"\b{name}(?: [A-Z][\w'-]+)? (?:is asking|has asked|asked|asks) for\b", " ", own)):
+            said.append(f"{n['id']} has no owner: {n.pop('owner')} asked for it")
 
 
 def _waits(doc: Doc, sentences: list[Any], said: list[str]) -> None:
