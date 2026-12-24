@@ -76,8 +76,16 @@ class Reader:
         return self._s.g.nodes[node]["fields"].get(name) if node in self._s.g else None
 
     def alive(self, node: str) -> bool:
-        self.reads.add(("f", node, "retired"))
-        return node in self._s.g and not self._s.g.nodes[node]["retired"]
+        """Is it part of the plan? Removed elements are not, and neither is work that is only a candidate."""
+        self.reads |= {("f", node, "retired"), ("f", node, "candidate")}
+        n = self._s.g.nodes.get(node)
+        return n is not None and not n["retired"] and not n["fields"].get("candidate")
+
+    def candidate(self, node: str) -> bool:
+        """Work that nobody has decided to do yet."""
+        self.reads |= {("f", node, "retired"), ("f", node, "candidate")}
+        n = self._s.g.nodes.get(node)
+        return n is not None and not n["retired"] and bool(n["fields"].get("candidate"))
 
     def out(self, node: str, etype: str) -> list[tuple[str, dict]]:
         self.reads.add(("o", node, etype))
@@ -258,6 +266,8 @@ def show(v: Any) -> str:
 def check(r: Reader, text: str) -> tuple[bool, str]:
     """Evaluate an expression: (is it satisfied, explanation)."""
     e = expr.parse(text)
+    if any(r.candidate(t.ref) for t in (e.left, e.right) if isinstance(t, expr.Term)):
+        return True, f"{text} does not apply to work that is only a candidate"
     if not r.alive(e.left.ref):
         return False, f"{e.left.ref} was removed, so {text} cannot be met"
     left = term_value(r, e.left)
@@ -300,6 +310,8 @@ def excess(r: Reader, text: str) -> float:
     """How far past its limit an expression is, relative to the limit (dates: in months of 30
     days). Zero is exactly at the limit; negative means there is room left."""
     e = expr.parse(text)
+    if any(r.candidate(t.ref) for t in (e.left, e.right) if isinstance(t, expr.Term)):
+        return -1.0
     if not r.alive(e.left.ref):
         return 1.0
     left = term_value(r, e.left)
@@ -430,7 +442,7 @@ def _ref(text: str) -> dict:
 # name -> (function, takes the Reader). These are the interpreter's whole instruction vocabulary.
 FUNCS: hif.Funcs = {
     **{name: (fn, True) for name, fn in {
-        "get": Reader.get, "alive": Reader.alive, "meta": Reader.meta, "nodes": Reader.all,
+        "get": Reader.get, "alive": Reader.alive, "candidate": Reader.candidate, "meta": Reader.meta, "nodes": Reader.all,
         "findings": Reader.findings, "fact": Reader.fact, "state": Reader.state, "worst": Reader.worst,
         "links_out": Reader.out, "links_in": Reader.inn,
         "out": lambda r, n, t: [x for x, _ in r.out(n, t)], "inn": lambda r, n, t: [x for x, _ in r.inn(n, t)],
@@ -556,7 +568,7 @@ _EMIT = {"evaluate": _emit_finding, "derive": _emit_fact, "repair": _emit_repair
 
 def evaluate(r: Reader, node: str, node_type: str, rules: dict[str, Rule] | None = None
              ) -> tuple[list[dict], dict[str, dict]]:
-    """(findings, facts) for one node, in a stable order. Retired nodes have neither."""
+    """(findings, facts) for one node, in a stable order. Retired nodes and candidates have neither."""
     if not r.alive(node):
         return [], {}
     mine = [x for x in (RULES if rules is None else rules).values() if x.node_type == node_type and x.enabled]

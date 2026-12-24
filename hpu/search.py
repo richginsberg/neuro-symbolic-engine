@@ -107,7 +107,7 @@ class UtilityFunction:
                 x, y = expr.parse(a["expression"]), expr.parse(b["expression"])
                 numeric = isinstance(x.right, float) and isinstance(y.right, float) and x.left == y.left and x.right
                 cost["limits raised"] += w["limit_raised"] + w["limit_raised_share"] * (abs(y.right / x.right - 1) if numeric else 1)
-            elif old["type"] == "Action" and new["retired"]:
+            elif old["type"] == "Action" and (new["retired"] or b.get("candidate") and not a.get("candidate")):
                 gave_up = True
                 cost["work dropped"] += w["work_dropped"]
         cuts = self._cuts(delta)
@@ -303,7 +303,7 @@ class Search:
                     lines.append(f"keeps {o} at {num(f['target_value'])} by {f['deadline']}")
             for n in sorted(before, key=natural):
                 if before[n] and after[n] and before[n] != after[n]:
-                    if after[n]["retired"]:
+                    if after[n]["retired"] or after[n]["fields"].get("candidate") and not before[n]["fields"].get("candidate"):
                         lines.append(f"drops {n}")
                         continue
                     a, b = before[n]["fields"], after[n]["fields"]

@@ -48,9 +48,9 @@ def _goals(hpu: "HPU") -> list[str]:
 
 
 def loose(hpu: "HPU") -> list[str]:
-    """Unfinished actions that serve no active goal, unless a person said that is fine."""
+    """Unfinished actions that serve no active goal, unless a person said that is fine. Candidates are not work yet."""
     store, goals = hpu.store, set(_goals(hpu))
-    return [a for a in store.ids("Action") if store.node(a)["fields"]["status"] not in ("done", "invalidated") and not store.node(a)["fields"].get("standalone")
+    return [a for a in store.ids("Action") if store.node(a)["fields"]["status"] not in ("done", "invalidated") and not any(store.node(a)["fields"].get(k) for k in ("standalone", "candidate"))
             and not {o for o, _ in store.out(a, "supports")} & goals]
 
 
@@ -161,7 +161,7 @@ def coverage(hpu: "HPU", goal: str) -> dict[str, Any]:
     r, by = hpu.reader(), hpu.store.node(goal)["fields"]["deadline"]
     need, work = progress(r, goal), []
     for a, e in hpu.store.inn(goal, "supports"):
-        if hpu.store.node(a)["retired"]:
+        if not r.alive(a):
             continue
         why = ("done" if e.get("realized") else "problem" if r.state(a) != "ok" else "late" if hpu.store.node(a)["fields"]["due_date"] > by else None)
         work.append({"id": a, "contribution": e.get("contribution"), "estimated": bool(e.get("estimated")), "counts": why is None, "why": why})

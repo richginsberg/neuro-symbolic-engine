@@ -100,6 +100,9 @@ Memos seldom say which work serves which goal. `hpu.loose_work()` lists the acti
 one, `hpu.suggest_links(client)` asks a model about them, and `hpu.connect({"A3": "O1"})` makes the links a person agrees with. A link never carries a figure
 for how much the work adds, so it cannot make a measured goal look covered. `hpu.connect({}, ["A9"])` records that work such as reporting needs no goal.
 
+An action with `candidate: true` is work that nobody has decided to do yet. No budget, team, rule or goal counts it, and it may lack dates. Set `candidate` to
+false to take it into the plan, which needs its dates. Planned work that waits for a candidate is reported.
+
 `hpu.estimate("O1", {"A3": 1_500_000})` records what a person thinks an action adds, and `hpu.coverage("O1")` compares the total with what the goal still
 needs. Estimates stay marked: `firm` is the total without them.
 

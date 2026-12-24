@@ -72,7 +72,8 @@ class Plan:
 
 @dataclass
 class Action:
-    """Executable commitment. `preconditions` are checkable expressions."""
+    """Executable commitment. `preconditions` are checkable expressions.
+    A candidate is work somebody may still decide to do. Nothing counts it, and it may lack dates until then."""
     description: str = _f("str")
     start_date: str = _f("date")
     due_date: str = _f("date")
@@ -80,6 +81,7 @@ class Action:
     status: str = _f("enum", "planned", ("planned", "in_progress", "done", "invalidated", "stale"))
     preconditions: list = _f("exprs", [])
     standalone: bool = _f("bool", False)  # a person decided it needs no goal, such as reporting
+    candidate: bool = _f("bool", False)   # nobody has decided to do it yet
 
 
 @dataclass
@@ -127,7 +129,7 @@ ID_PREFIX = {"Intent": "I", "Strategy": "S", "Objective": "O", "Plan": "P", "Act
              "Assumption": "H"}
 
 ANY = tuple(NODE_TYPES)
-PEOPLE_ONLY = {"standalone", "estimated", "part_of"}  # fields and links that record a person's judgement: models are not told of them
+PEOPLE_ONLY = {"standalone", "candidate", "estimated", "part_of"}  # fields and links that record a person's judgement: models are not told of them
 # edge type -> (allowed (source, target) pairs, {attr: (kind, required)})
 EDGE_TYPES: dict[str, tuple[set[tuple[str, str]], dict[str, tuple[str, bool]]]] = {
     "realizes": ({("Strategy", "Intent")}, {}),
@@ -200,11 +202,14 @@ def validate_node(node_type: str, values: dict[str, Any], label: str = "node") -
     if node_type not in NODE_TYPES:
         raise OntologyError(f"{label}: unknown node type {node_type!r}")
     spec, errors, out = schema(node_type), [], {}
+    undated = {"start_date", "due_date"} if node_type == "Action" and values.get("candidate") is True else set()
     for name in sorted(set(values) - set(spec)):
         errors.append(f"{label}: {node_type} has no field {name!r} (fields: {', '.join(spec)})")
     for name, f in spec.items():
         if name in values:
             v = values[name]
+        elif name in undated:
+            v = None
         elif f.default_factory is not MISSING:
             v = f.default_factory()
         elif f.default is not MISSING:
@@ -212,12 +217,12 @@ def validate_node(node_type: str, values: dict[str, Any], label: str = "node") -
         else:
             errors.append(f"{label}: missing required field {name!r}")
             continue
-        if not (v is None and f.default is None):  # None is valid only for optional fields
+        if not (v is None and (f.default is None or name in undated)):  # None is valid only for optional fields
             problem = _check(f.metadata["kind"], v, f.metadata["enum"], f.metadata["min"])
             if problem:
                 errors.append(f"{label}.{name}: {problem}, got {v!r}")
         out[name] = v
-    if not errors and node_type == "Action" and out["start_date"] > out["due_date"]:
+    if not errors and node_type == "Action" and out["start_date"] and out["due_date"] and out["start_date"] > out["due_date"]:
         errors.append(f"{label}: start_date {out['start_date']} is after due_date {out['due_date']}")
     if errors:
         raise OntologyError(errors)

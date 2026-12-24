@@ -19,7 +19,7 @@ def random_edit(rng, hpu):
     s = hpu.store
     pick = lambda t: rng.choice(s.ids(t))
     day = lambda: f"2027-{rng.randint(1, 12):02d}-{rng.randint(1, 28):02d}"
-    kind = rng.randrange(17)
+    kind = rng.randrange(18)
     o, a, b = pick("Objective"), pick("Action"), pick("Action")
     if kind == 0:
         v = rng.choice(["2x", "0.5x", "+10%", "-10%"]); return lambda h: h.edit_objective(o, target_value=v)
@@ -56,6 +56,8 @@ def random_edit(rng, hpu):
         return lambda h: h.edit(c, expression=v)
     if kind == 15:
         d = day(); return lambda h: h.set_date(d)
+    if kind == 16:
+        v = rng.random() < .5; return lambda h: h.edit(a, candidate=v)
     log = s.log
     c = rng.choice(log)["id"] if log else "CH0001"
     return lambda h: h.rollback(c)

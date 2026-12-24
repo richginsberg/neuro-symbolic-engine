@@ -123,4 +123,4 @@ def test_a_figure_the_memo_does_not_state_is_marked():
 
 
 def test_models_are_not_told_of_marks_only_people_make():
-    assert "standalone" not in _schema_text() and "estimated" not in _schema_text()
+    assert "standalone" not in _schema_text() and "candidate" not in _schema_text() and "estimated" not in _schema_text()
