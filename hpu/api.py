@@ -12,7 +12,7 @@ from . import compiler
 from .heuristics import (Context, HeuristicProposer, LLMCompiler, Proposal, TemplateProposer,
                          Verdict, detach, suggest)
 from .impact import Engine, ImpactReport, build_findings, problem_keys, rank_risks
-from .judge import claims_of
+from .judge import claims_of, strain_of
 from .router import Order, RepairReport, Router, classify, subgraph_bits, telemetry
 from .review import adopt, dismiss, open_sentences, reopen, unadopt
 from .rules import RULES, Reader, overlay, read_heuristics
@@ -432,6 +432,10 @@ class HPU:
     def claims(self, change: Any) -> dict[str, str]:
         """What a change takes for granted about each action, in words that a decision model can judge. Applies nothing."""
         return claims_of(self, self.typed(change) if isinstance(change, dict) else change)
+
+    def strain(self, change: Any) -> dict[str, dict[str, Any]]:
+        """How many times as much each dollar, person or day of an action has to do after a change. Needs no model. Applies nothing."""
+        return strain_of(self, self.typed(change) if isinstance(change, dict) else change)
 
     def ask(self, about: str = "state", node: str | None = None, **options) -> dict[str, Any]:
         """Query without editing: 'state', 'why' or 'risk', for one element or for everything flagged."""

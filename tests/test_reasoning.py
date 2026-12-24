@@ -418,6 +418,31 @@ def test_money_moved_between_budgets_is_no_claim(hpu):
                                                     {"op": "add_edge", "id": "A9", "type": "consumes", "dst": "R6", "values": {"amount": 350_000}}]})
 
 
+def test_strain_is_plain_arithmetic(hpu):
+    strain = lambda *ops: {i: (round(x["strain"], 2) if x["strain"] < 99 else "all of it", x["from"]) for i, x in hpu.strain({"summary": "x", "ops": list(ops)}).items()}
+    uses = lambda r, n: {"op": "set_edge", "id": "A9", "type": "consumes", "dst": r, "values": {"amount": n}}
+    brings = lambda n: {"op": "set_edge", "id": "A9", "type": "supports", "dst": "O3", "values": {"contribution": n}}
+    due = lambda d: {"op": "set", "id": "A9", "values": {"due_date": d}}  # it runs from 2027-07-06 to 2027-07-30, 24 days
+    assert strain(uses("R1", 175_000)) == {"A9": (2.0, ["money"])}
+    assert strain(uses("R3", 1)) == {"A9": (2.0, ["people"])}
+    assert strain(due("2027-07-18")) == {"A9": (2.0, ["time"])}
+    assert strain(brings(1_800_000)) == {"A9": (1.5, ["result"])}
+    assert strain(uses("R1", 175_000), due("2027-07-18")) == {"A9": (4.0, ["money", "time"])}
+    assert strain(uses("R1", 175_000), brings(600_000)) == {}  # half the money, half the result
+    assert strain(uses("R1", 525_000), brings(1_800_000)) == {} and strain(due("2027-08-30")) == {}
+    assert strain(uses("R3", 4), due("2027-07-18")) == {}  # twice the people in half the time
+    assert strain({"op": "remove_edge", "id": "A9", "type": "consumes", "dst": "R1"}) == {"A9": ("all of it", ["money"])}
+
+
+def test_strain_counts_money_once_and_ignores_moving_it(hpu):
+    hpu.apply(Change("part", [Op("add_node", "R6", "Resource", values={"name": "Launch", "type": "budget", "capacity": 400_000}), Op("add_edge", "R6", "part_of", "R1"),
+                              Op("add_edge", "A9", "consumes", "R6", {"amount": 350_000})]))  # entered at both levels
+    half = [{"op": "set_edge", "id": "A9", "type": "consumes", "dst": r, "values": {"amount": 175_000}} for r in ("R1", "R6")]
+    assert hpu.strain({"summary": "x", "ops": half})["A9"]["strain"] == 2
+    gone = {"summary": "x", "ops": [{"op": "remove_edge", "id": "A9", "type": "consumes", "dst": "R1"}]}
+    assert hpu.strain(gone) == {} == hpu.claims(gone)  # the smaller budget still holds all of it
+
+
 def test_a_chat_model_can_judge_claims_too(squeezed):
     from hpu.decision import COMMITS, UNREALISTIC, ChatDecider, DecisionError
     seen = []
