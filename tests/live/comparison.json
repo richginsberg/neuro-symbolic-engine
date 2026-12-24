@@ -1,0 +1,1141 @@
+{
+ "claims": [
+  {
+   "id": "c1",
+   "text": "A company's plan. Action: Advertise pet insurance on television, 2027-02-01 to 2027-08-31, $500,000 of Marketing budget (budget), 3 of Brand team (people); expected to add 2,000 to policies sold.\nClaim: with $750,000 instead of $500,000 of Marketing budget (budget), it adds 3,000 instead of 2,000 to policies sold.",
+   "label": "arguable",
+   "why": "Fully proportional returns can hold at low spend; many expect them to fall off."
+  },
+  {
+   "id": "c2",
+   "text": "A company's plan. Action: Sell service contracts to existing boiler customers, 2027-01-18 to 2027-11-30, $60,000 of Sales budget (budget), 4 of Sales team (people); expected to add 800,000 to revenue.\nClaim: with 6 instead of 4 of Sales team (people), it adds 1,100,000 instead of 800,000 to revenue.",
+   "label": "realistic",
+   "why": "Half as many sellers again for a bit over a third more sales is sensible, with falling returns."
+  },
+  {
+   "id": "c3",
+   "text": "A company's plan. Action: Buy 20 delivery vans and open evening routes, 2027-03-01 to 2027-06-30, $1,000,000 of Fleet budget (budget), 3 of Logistics team (people); expected to add 800 to orders per day.\nClaim: with $300,000 instead of $1,000,000 of Fleet budget (budget), it still finishes by 2027-06-30, it still adds 800 to orders per day.",
+   "label": "unrealistic",
+   "why": "That buys about six vans, which cannot carry the load of twenty."
+  },
+  {
+   "id": "c4",
+   "text": "A company's plan. Action: Phone at-risk software customers before renewal, 2027-02-15 to 2027-09-30, $30,000 of Customer budget (budget), 4 of Customer success team (people); expected to add 1.5 to churn points removed.\nClaim: with no extra resources, it adds 6 instead of 1.5 to churn points removed.",
+   "label": "unrealistic",
+   "why": "Four times the effect from the same calls and people has no cause behind it."
+  },
+  {
+   "id": "c5",
+   "text": "A company's plan. Action: Install new tills in 600 shops, 2027-01-11 to 2027-10-29, $3,600,000 of Stores budget (budget), 15 of Installation crew (people); expected to add 600 to shops on new tills.\nClaim: with no extra resources, it can finish by 2027-03-31 instead of 2027-10-29.",
+   "label": "unrealistic",
+   "why": "The same crew would have to install almost four times as fast."
+  },
+  {
+   "id": "c6",
+   "text": "A company's plan. Action: Fit out the flagship furniture store, 2027-03-01 to 2027-08-31, $900,000 of Stores budget (budget), 4 of Property team (people); expected to add 1,400,000 to revenue.\nClaim: with $700,000 instead of $900,000 of Stores budget (budget), it still finishes by 2027-08-31, it still adds 1,400,000 to revenue.",
+   "label": "arguable",
+   "why": "22% may come out of finishes unseen by shoppers, or may dull the store that is meant to draw them."
+  },
+  {
+   "id": "c7",
+   "text": "A company's plan. Action: Inspect every rented flat for damp, 2027-03-01 to 2027-08-31, $80,000 of Housing budget (budget), 8 of Inspection team (people); expected to add 1,900 to flats inspected.\nClaim: with 12 instead of 8 of Inspection team (people), it can finish by 2027-07-09 instead of 2027-08-31.",
+   "label": "realistic",
+   "why": "Visits run side by side; half as many staff again saving under a third of the time is sound."
+  },
+  {
+   "id": "c8",
+   "text": "A company's plan. Action: Refurbish 44 hotel rooms, 2027-01-04 to 2027-04-30, $880,000 of Property budget (budget), 3 of Facilities team (people); expected to add 520,000 to revenue.\nClaim: with $350,000 instead of $880,000 of Property budget (budget), it still finishes by 2027-04-30, it still adds 520,000 to revenue.",
+   "label": "unrealistic",
+   "why": "$8,000 a room is a different, far lighter job than $20,000 a room and would not earn the same."
+  },
+  {
+   "id": "c9",
+   "text": "A company's plan. Action: Complete the twelve-month shelf-life study for the new cough syrup, 2027-01-15 to 2028-01-31, $260,000 of Research budget (budget), 3 of Lab team (people); expected to add 1 to products cleared for sale.\nClaim: with 6 instead of 3 of Lab team (people), it can finish by 2027-07-30 instead of 2028-01-31.",
+   "label": "unrealistic",
+   "why": "A twelve-month study is set by the calendar, not by staff."
+  },
+  {
+   "id": "c10",
+   "text": "A company's plan. Action: Relaunch the company website in three languages, 2027-02-01 to 2027-06-30, $140,000 of Digital budget (budget), 4 of Web team (people); expected to add 200,000 to revenue.\nClaim: with no extra resources, it can finish by 2027-05-21 instead of 2027-06-30.",
+   "label": "arguable",
+   "why": "About a quarter less time is possible if the plan had slack, and risky if not."
+  },
+  {
+   "id": "c11",
+   "text": "A company's plan. Action: Hire 60 coach drivers, 2027-01-18 to 2027-06-30, $150,000 of Hiring budget (budget), 4 of Recruitment team (people); expected to add 60 to drivers on staff.\nClaim: with 3 instead of 4 of Recruitment team (people), it still finishes by 2027-06-30, it still adds 60 to drivers on staff.",
+   "label": "arguable",
+   "why": "Twenty hires each over five months is doable for some, a stretch in a tight driver market."
+  },
+  {
+   "id": "c12",
+   "text": "A company's plan. Action: Open three dental clinics, 2027-01-11 to 2027-08-31, $2,400,000 of Clinics budget (budget), 6 of Expansion team (people); expected to add 3 to clinics open.\nClaim: with $900,000 instead of $2,400,000 of Clinics budget (budget), it still finishes by 2027-08-31, it still adds 3 to clinics open.",
+   "label": "unrealistic",
+   "why": "Fit-out and equipment costs are per clinic; 62% less money does not buy the same three clinics."
+  },
+  {
+   "id": "c13",
+   "text": "A company's plan. Action: Translate the training library into six languages, 2027-02-01 to 2027-07-30, $180,000 of Training budget (budget), 3 of Learning team (people); expected to add 240 to courses available.\nClaim: with $115,000 instead of $180,000 of Training budget (budget), it still finishes by 2027-07-30, it still adds 240 to courses available.",
+   "label": "arguable",
+   "why": "Machine translation with human checking may cover the gap; others would doubt the quality."
+  },
+  {
+   "id": "c14",
+   "text": "A company's plan. Action: Roll out a new customer database to the sales offices, 2027-02-01 to 2027-08-31, $400,000 of Systems budget (budget), 5 of Project team (people); expected to add 500,000 to revenue.\nClaim: with $300,000 instead of $400,000 of Systems budget (budget), it still finishes by 2027-08-31, it still adds 500,000 to revenue.",
+   "label": "arguable",
+   "why": "A 25% cut may be spare consultancy or may be the training that makes it work."
+  },
+  {
+   "id": "c15",
+   "text": "A company's plan. Action: Call lapsed trade customers, 2027-03-01 to 2027-08-31, $40,000 of Sales budget (budget), 3 of Inside sales team (people); expected to add 800,000 to revenue.\nClaim: with 4 instead of 3 of Inside sales team (people), it adds 2,400,000 instead of 800,000 to revenue.",
+   "label": "unrealistic",
+   "why": "One more caller does not triple the sales."
+  },
+  {
+   "id": "c16",
+   "text": "A company's plan. Action: Build a cold-storage warehouse near Toledo, 2027-03-01 to 2028-02-29, $9,000,000 of Construction budget (budget), 5 of Property team (people); expected to add 4,200,000 to revenue.\nClaim: with $9,500,000 instead of $9,000,000 of Construction budget (budget), it can finish by 2027-07-30 instead of 2028-02-29.",
+   "label": "unrealistic",
+   "why": "About 6% more money cannot turn a year of building into five months."
+  },
+  {
+   "id": "c17",
+   "text": "A company's plan. Action: Redraw the parcel delivery routes, 2027-03-01 to 2027-06-30, $35,000 of Logistics budget (budget), 3 of Planning team (people); expected to add 100 to orders per day.\nClaim: with no extra resources, it adds 135 instead of 100 to orders per day.",
+   "label": "arguable",
+   "why": "Route work can beat its first estimate, but a third more with nothing added is a bet."
+  },
+  {
+   "id": "c18",
+   "text": "A company's plan. Action: Win the first five county-government contracts, 2027-01-11 to 2027-10-29, $180,000 of Sales budget (budget), 3 of Public sector team (people); expected to add 5 to signed contracts.\nClaim: with no extra resources, it can finish by 2027-03-12 instead of 2027-10-29.",
+   "label": "unrealistic",
+   "why": "Government buying cycles are set by the buyer and rarely close in two months."
+  },
+  {
+   "id": "c19",
+   "text": "A company's plan. Action: Move customer phone support to the new system, 2027-02-01 to 2027-06-30, $130,000 of Support budget (budget), 10 of Support team (people); expected to add 2 to satisfaction points.\nClaim: with 9 instead of 10 of Support team (people), it still finishes by 2027-06-30, it still adds 2 to satisfaction points.",
+   "label": "realistic",
+   "why": "Losing one of ten over five months can be absorbed."
+  },
+  {
+   "id": "c20",
+   "text": "A company's plan. Action: Commission a second packaging line, 2027-01-11 to 2027-10-15, $1,900,000 of Plant budget (budget), 7 of Engineering team (people); expected to add 1,300,000 to revenue.\nClaim: with no extra resources, it can finish by 2027-10-01 instead of 2027-10-15.",
+   "label": "realistic",
+   "why": "Two weeks out of nine months is small."
+  },
+  {
+   "id": "c21",
+   "text": "A company's plan. Action: Build the freight-tracking product, 2027-01-11 to 2027-10-15, $600,000 of Product budget (budget), 5 of Engineering team (people); expected to add 1,200,000 to revenue.\nClaim: with 10 instead of 5 of Engineering team (people), it can finish by 2027-06-30 instead of 2027-10-15.",
+   "label": "arguable",
+   "why": "Doubling a software team saves some time, but operators disagree on whether it saves this much."
+  },
+  {
+   "id": "c22",
+   "text": "A company's plan. Action: Install card readers in 120 shops, 2027-02-01 to 2027-09-10, $240,000 of Stores budget (budget), 4 of Installation crew (people); expected to add 120 to shops on new readers.\nClaim: with 8 instead of 4 of Installation crew (people), it can finish by 2027-06-11 instead of 2027-09-10.",
+   "label": "realistic",
+   "why": "Shops can be done side by side; twice the crew saving about 40% of the time is reasonable."
+  },
+  {
+   "id": "c23",
+   "text": "A company's plan. Action: Recruit and induct 40 night-shift nurses, 2027-01-18 to 2027-07-30, $220,000 of Hiring budget (budget), 3 of Recruitment team (people); expected to add 40 to nurses on staff.\nClaim: with 1 instead of 3 of Recruitment team (people), it still finishes by 2027-07-30, it still adds 40 to nurses on staff.",
+   "label": "unrealistic",
+   "why": "Nurses are scarce and hiring takes contact time; one recruiter doing the work of three is not believable."
+  },
+  {
+   "id": "c24",
+   "text": "A company's plan. Action: Pass a security audit that needs six months of recorded evidence, 2027-02-01 to 2027-10-29, $90,000 of Compliance budget (budget), 2 of Security team (people); expected to add 1,100,000 to revenue.\nClaim: with 4 instead of 2 of Security team (people), it can finish by 2027-03-31 instead of 2027-10-29.",
+   "label": "unrealistic",
+   "why": "The six-month evidence period cannot fit into two months."
+  },
+  {
+   "id": "c25",
+   "text": "A company's plan. Action: Run a win-back email programme for a streaming service, 2027-02-01 to 2027-07-30, $45,000 of Marketing budget (budget), 2 of Retention team (people); expected to add 1.4 to churn points removed.\nClaim: with no extra resources, it adds 1.9 instead of 1.4 to churn points removed.",
+   "label": "arguable",
+   "why": "A third more from better targeting is possible but unproven."
+  },
+  {
+   "id": "c26",
+   "text": "A company's plan. Action: Run paid search ads for the meal-kit service, 2027-02-01 to 2027-06-30, $300,000 of Marketing budget (budget), 2 of Growth team (people); expected to add 4,000 to subscribers.\nClaim: with $60,000 instead of $300,000 of Marketing budget (budget), it still finishes by 2027-06-30, it still adds 4,000 to subscribers.",
+   "label": "unrealistic",
+   "why": "Paid sign-ups follow spend; a fifth of the money will not buy the same number."
+  },
+  {
+   "id": "c27",
+   "text": "A company's plan. Action: Clear the backlog of 540 lift inspections, 2027-02-01 to 2027-07-30, $70,000 of Service budget (budget), 9 of Inspection team (people); expected to add 540 to inspections completed.\nClaim: with 3 instead of 9 of Inspection team (people), it still finishes by 2027-07-30, it still adds 540 to inspections completed.",
+   "label": "unrealistic",
+   "why": "Each inspection takes set hours; each inspector would have to triple output."
+  },
+  {
+   "id": "c28",
+   "text": "A company's plan. Action: Replace the billing system, 2027-02-01 to 2027-11-30, $350,000 of Technology budget (budget), 8 of Engineering team (people); expected to add 600,000 to revenue.\nClaim: with 2 instead of 8 of Engineering team (people), it still finishes by 2027-11-30, it still adds 600,000 to revenue.",
+   "label": "unrealistic",
+   "why": "A quarter of the engineers cannot do ten months of work in the same time."
+  },
+  {
+   "id": "c29",
+   "text": "A company's plan. Action: Build the tenant self-service app, 2027-02-15 to 2027-09-30, $280,000 of Digital budget (budget), 4 of Engineering team (people); expected to add 9,000 to active users.\nClaim: with 3 instead of 4 of Engineering team (people), it still finishes by 2027-09-30, it still adds 9,000 to active users.",
+   "label": "arguable",
+   "why": "A small team can sometimes absorb one loss by cutting scope; many would expect a slip."
+  },
+  {
+   "id": "c30",
+   "text": "A company's plan. Action: Put 30 apprentice electricians through a four-year licence programme, 2027-01-11 to 2030-12-20, $1,500,000 of Training budget (budget), 4 of Training team (people); expected to add 30 to licensed electricians.\nClaim: with $1,900,000 instead of $1,500,000 of Training budget (budget), it can finish by 2028-06-30 instead of 2030-12-20.",
+   "label": "unrealistic",
+   "why": "Licences need fixed hours on the job; money does not shorten them this much."
+  },
+  {
+   "id": "c31",
+   "text": "A company's plan. Action: Replace the stock system in four depots, 2027-01-04 to 2027-12-17, $2,000,000 of Systems budget (budget), 9 of Project team (people); expected to add 700,000 to cost savings.\nClaim: with $2,500,000 instead of $2,000,000 of Systems budget (budget), it can finish by 2027-10-29 instead of 2027-12-17.",
+   "label": "realistic",
+   "why": "A quarter more money for outside help to save seven weeks of a year is a fair trade."
+  },
+  {
+   "id": "c32",
+   "text": "A company's plan. Action: Exhibit at four trade shows, 2027-02-01 to 2027-10-29, $120,000 of Events budget (budget), 3 of Marketing team (people); expected to add 450,000 to revenue.\nClaim: with $108,000 instead of $120,000 of Events budget (budget), it still finishes by 2027-10-29, it still adds 450,000 to revenue.",
+   "label": "realistic",
+   "why": "A 10% trim on stands and travel is ordinary."
+  },
+  {
+   "id": "c33",
+   "text": "A company's plan. Action: Rewrite the operating manuals for the bottling plant, 2027-03-01 to 2027-07-15, $25,000 of Quality budget (budget), 4 of Technical writing team (people); expected to add 60 to manuals updated.\nClaim: with 3 instead of 4 of Technical writing team (people), it can finish by 2027-08-31 instead of 2027-07-15.",
+   "label": "realistic",
+   "why": "Fewer writers and a later finish in proportion."
+  },
+  {
+   "id": "c34",
+   "text": "A company's plan. Action: Sell cleaning contracts to office landlords, 2027-01-18 to 2027-12-17, $75,000 of Sales budget (budget), 5 of Sales team (people); expected to add 1,000,000 to revenue.\nClaim: with 7 instead of 5 of Sales team (people), it adds 1,600,000 instead of 1,000,000 to revenue.",
+   "label": "arguable",
+   "why": "40% more sellers for 60% more sales needs untouched territory; some would grant it."
+  },
+  {
+   "id": "c35",
+   "text": "A company's plan. Action: Chase overdue invoices, 2027-01-11 to 2027-06-30, $10,000 of Finance budget (budget), 3 of Credit control team (people); expected to add 300,000 to cash collected.\nClaim: with no extra resources, it adds 325,000 instead of 300,000 to cash collected.",
+   "label": "realistic",
+   "why": "An 8% better result from better ordering of calls is ordinary."
+  },
+  {
+   "id": "c36",
+   "text": "A company's plan. Action: Visit hospital buyers to sell wound dressings, 2027-01-18 to 2027-12-17, $450,000 of Sales budget (budget), 10 of Field sales team (people); expected to add 2,000,000 to revenue.\nClaim: with 12 instead of 10 of Field sales team (people), it adds 5,000,000 instead of 2,000,000 to revenue.",
+   "label": "unrealistic",
+   "why": "A fifth more sellers does not bring two and a half times the sales."
+  },
+  {
+   "id": "c37",
+   "text": "A company's plan. Action: Build and launch the loyalty app, 2027-02-01 to 2027-08-31, $500,000 of Digital budget (budget), 5 of Product team (people); expected to add 25,000 to active members.\nClaim: with 1 instead of 5 of Product team (people), it still finishes by 2027-08-31, it still adds 25,000 to active members.",
+   "label": "unrealistic",
+   "why": "One person cannot cover design, build, testing and launch in the same seven months."
+  },
+  {
+   "id": "c38",
+   "text": "A company's plan. Action: Redesign the online shop, 2027-02-01 to 2027-06-30, $160,000 of Digital budget (budget), 4 of Web team (people); expected to add 300,000 to revenue.\nClaim: with no extra resources, it can finish by 2027-06-16 instead of 2027-06-30.",
+   "label": "realistic",
+   "why": "Two weeks off five months is within normal tightening."
+  },
+  {
+   "id": "c39",
+   "text": "A company's plan. Action: Sign up gym members door to door, 2027-03-01 to 2027-08-31, $50,000 of Membership budget (budget), 8 of Outreach team (people); expected to add 2,400 to members.\nClaim: with 12 instead of 8 of Outreach team (people), it adds 3,300 instead of 2,400 to members.",
+   "label": "realistic",
+   "why": "Half as many canvassers again for under 40% more members is believable."
+  },
+  {
+   "id": "c40",
+   "text": "A company's plan. Action: Buy 16 refrigerated vans for grocery delivery, 2027-02-15 to 2027-07-30, $1,000,000 of Fleet budget (budget), 3 of Logistics team (people); expected to add 800 to orders per day.\nClaim: with $1,500,000 instead of $1,000,000 of Fleet budget (budget), it adds 1,150 instead of 800 to orders per day.",
+   "label": "realistic",
+   "why": "Half as many vans again carrying a little under half as many orders again is plain arithmetic."
+  },
+  {
+   "id": "c41",
+   "text": "A company's plan. Action: Roll out one planning system across five factories, 2027-01-04 to 2027-12-17, $2,800,000 of Systems budget (budget), 12 of Project team (people); expected to add 900,000 to cost savings.\nClaim: with no extra resources, it can finish by 2027-05-14 instead of 2027-12-17.",
+   "label": "unrealistic",
+   "why": "Five-site system rollouts tend to run late; cutting over half the time with nothing added is not credible."
+  },
+  {
+   "id": "c42",
+   "text": "A company's plan. Action: Clean up duplicate supplier records by hand, 2027-02-01 to 2027-04-30, $15,000 of Finance budget (budget), 3 of Data team (people); expected to add 9,000 to records corrected.\nClaim: with 6 instead of 3 of Data team (people), it can finish by 2027-03-26 instead of 2027-04-30.",
+   "label": "realistic",
+   "why": "The work splits easily; doubling staff saves less than half the time, which is modest."
+  },
+  {
+   "id": "c43",
+   "text": "A company's plan. Action: Overhaul the paper mill during its spring shutdown, 2027-03-29 to 2027-05-07, $1,100,000 of Plant budget (budget), 20 of Maintenance crew (people); expected to add 350,000 to cost savings.\nClaim: with 30 instead of 20 of Maintenance crew (people), it can finish by 2027-04-23 instead of 2027-05-07.",
+   "label": "arguable",
+   "why": "A third less time from half as many hands again depends on how much work must be done in order."
+  },
+  {
+   "id": "c44",
+   "text": "A company's plan. Action: Open physiotherapy clinics in market towns, 2027-01-11 to 2027-11-30, $2,400,000 of Clinics budget (budget), 6 of Expansion team (people); expected to add 3 to clinics open.\nClaim: with $3,300,000 instead of $2,400,000 of Clinics budget (budget), it adds 4 instead of 3 to clinics open.",
+   "label": "realistic",
+   "why": "One more clinic for slightly more than the unit cost is a normal extension."
+  },
+  {
+   "id": "c45",
+   "text": "A company's plan. Action: Fit new racking in the Boise warehouse, 2027-04-05 to 2027-07-30, $850,000 of Warehouse budget (budget), 4 of Operations team (people); expected to add 260,000 to cost savings.\nClaim: with $790,000 instead of $850,000 of Warehouse budget (budget), it still finishes by 2027-07-30, it still adds 260,000 to cost savings.",
+   "label": "realistic",
+   "why": "7% can often be found through quotes and negotiation."
+  },
+  {
+   "id": "c46",
+   "text": "A company's plan. Action: Advertise the language course on social media, 2027-03-01 to 2027-07-30, $200,000 of Marketing budget (budget), 2 of Growth team (people); expected to add 2,500 to subscribers.\nClaim: with $300,000 instead of $200,000 of Marketing budget (budget), it adds 3,300 instead of 2,500 to subscribers.",
+   "label": "realistic",
+   "why": "50% more spend for about 32% more sign-ups allows for falling returns."
+  },
+  {
+   "id": "c47",
+   "text": "A company's plan. Action: Run a billboard and radio campaign for the garden centres, 2027-02-15 to 2027-06-30, $400,000 of Marketing budget (budget), 2 of Brand team (people); expected to add 1,000,000 to revenue.\nClaim: with $250,000 instead of $400,000 of Marketing budget (budget), it adds 700,000 instead of 1,000,000 to revenue.",
+   "label": "realistic",
+   "why": "Less spend brings less, with the weakest slots cut first."
+  },
+  {
+   "id": "c48",
+   "text": "A company's plan. Action: Refit nine cafes, 2027-01-18 to 2027-09-30, $720,000 of Property budget (budget), 3 of Facilities team (people); expected to add 400,000 to revenue.\nClaim: with $660,000 instead of $720,000 of Property budget (budget), it still finishes by 2027-09-30, it still adds 400,000 to revenue.",
+   "label": "realistic",
+   "why": "About 8% off by reusing furniture and buying in bulk is common."
+  }
+ ],
+ "sentences": [
+  {
+   "id": "s1",
+   "text": "What would it take to halve returns by Christmas?",
+   "label": "no"
+  },
+  {
+   "id": "s2",
+   "text": "The old brand comes off the vans as each one falls due for paint.",
+   "label": "commits"
+  },
+  {
+   "id": "s3",
+   "text": "We grew 14% last year, which nobody here predicted.",
+   "label": "no"
+  },
+  {
+   "id": "s4",
+   "text": "Should we cap contractor spending at $200,000?",
+   "label": "no"
+  },
+  {
+   "id": "s5",
+   "text": "Nobody ever got rich selling umbrellas in a drought.",
+   "label": "no"
+  },
+  {
+   "id": "s6",
+   "text": "The Lisbon desk is Odile's to staff, with interviews starting straight after the holidays.",
+   "label": "commits"
+  },
+  {
+   "id": "s7",
+   "text": "The bakery line stays where it is until the new oven passes inspection.",
+   "label": "commits"
+  },
+  {
+   "id": "s8",
+   "text": "The consultants suggested cutting 60 posts; we have not formed a view.",
+   "label": "no"
+  },
+  {
+   "id": "s9",
+   "text": "Refunds at the counter are fine, but anything posted goes past Marek first.",
+   "label": "commits"
+  },
+  {
+   "id": "s10",
+   "text": "We're done taking on clients who want us to work weekends.",
+   "label": "commits"
+  },
+  {
+   "id": "s11",
+   "text": "A restaurant that does not check its food costs every week will not last two years.",
+   "label": "no"
+  },
+  {
+   "id": "s12",
+   "text": "We could, in theory, make the whole range in one factory.",
+   "label": "no"
+  },
+  {
+   "id": "s13",
+   "text": "The Duluth shop goes dark once the spring stock is gone.",
+   "label": "commits"
+  },
+  {
+   "id": "s14",
+   "text": "The night shift can't start until the second boiler is in.",
+   "label": "commits"
+  },
+  {
+   "id": "s15",
+   "text": "By December 2024 we had paid off the last of the bank loan.",
+   "label": "no"
+  },
+  {
+   "id": "s16",
+   "text": "A 30% margin feels about right for a firm like ours.",
+   "label": "no"
+  },
+  {
+   "id": "s17",
+   "text": "In 2019 we closed four branches, and we have since reopened all of them.",
+   "label": "no"
+  },
+  {
+   "id": "s18",
+   "text": "We nearly ran out of cash in March 2023, and it taught us humility.",
+   "label": "no"
+  },
+  {
+   "id": "s19",
+   "text": "We'll carry the Osei account at a loss through next year because we gave our word.",
+   "label": "commits"
+  },
+  {
+   "id": "s20",
+   "text": "Fine, the interns get paid.",
+   "label": "commits"
+  },
+  {
+   "id": "s21",
+   "text": "Good managers never let a bad hire linger past ninety days.",
+   "label": "no"
+  },
+  {
+   "id": "s22",
+   "text": "Paper invoices end with the March run.",
+   "label": "commits"
+  },
+  {
+   "id": "s23",
+   "text": "The plan to hire twelve drivers was shelved in the autumn.",
+   "label": "no"
+  },
+  {
+   "id": "s24",
+   "text": "Let's call it settled: Tamsin runs both kitchens.",
+   "label": "commits"
+  },
+  {
+   "id": "s25",
+   "text": "From here on we sell through dealers or not at all.",
+   "label": "commits"
+  },
+  {
+   "id": "s26",
+   "text": "With luck, the Akron plant could be running at full capacity by September.",
+   "label": "no"
+  },
+  {
+   "id": "s27",
+   "text": "Marketing can spend what it likes up to $40,000 a quarter; past that it asks.",
+   "label": "commits"
+  },
+  {
+   "id": "s28",
+   "text": "We owe the council a noise report each quarter, and that falls to facilities.",
+   "label": "commits"
+  },
+  {
+   "id": "s29",
+   "text": "Consider the travel freeze back on.",
+   "label": "commits"
+  },
+  {
+   "id": "s30",
+   "text": "We had meant to require board approval for every hire, but thought better of it.",
+   "label": "no"
+  },
+  {
+   "id": "s31",
+   "text": "The four-day week was due to begin on 1 February, but we have dropped it.",
+   "label": "no"
+  },
+  {
+   "id": "s32",
+   "text": "The $750,000 once earmarked for robots was never spent, and the idea died with the old board.",
+   "label": "no"
+  },
+  {
+   "id": "s33",
+   "text": "Product names are now legal's call, not ours.",
+   "label": "commits"
+  },
+  {
+   "id": "s34",
+   "text": "If I had a pound for every delayed shipment, we could skip the funding round.",
+   "label": "no"
+  },
+  {
+   "id": "s35",
+   "text": "Winter is always slow in this trade, and summer always makes up for it.",
+   "label": "no"
+  },
+  {
+   "id": "s36",
+   "text": "Harbour Street gets its second dentist this summer.",
+   "label": "commits"
+  },
+  {
+   "id": "s37",
+   "text": "Our first warehouse had a strict no-visitors rule, long since forgotten.",
+   "label": "no"
+  },
+  {
+   "id": "s38",
+   "text": "We have agreed to show the union the rota before it is posted.",
+   "label": "commits"
+  },
+  {
+   "id": "s39",
+   "text": "The board wants churn under 4% by year end and we have signed up to that.",
+   "label": "commits"
+  },
+  {
+   "id": "s40",
+   "text": "Overtime comes out of each depot's own pocket now.",
+   "label": "commits"
+  },
+  {
+   "id": "s41",
+   "text": "Rumour has it that Fenwick Foods will shut its Leeds plant by June.",
+   "label": "no"
+  },
+  {
+   "id": "s42",
+   "text": "Customers say our packaging is the best in the trade.",
+   "label": "no"
+  },
+  {
+   "id": "s43",
+   "text": "The regulator fined Halloway Freight $90,000 last month.",
+   "label": "no"
+  },
+  {
+   "id": "s44",
+   "text": "No more than two pilots run at once, however good the third looks.",
+   "label": "commits"
+  },
+  {
+   "id": "s45",
+   "text": "Until the auditors are finished, the acquisition talks stay parked.",
+   "label": "commits"
+  },
+  {
+   "id": "s46",
+   "text": "It is a shame the Tulsa deal fell apart.",
+   "label": "no"
+  },
+  {
+   "id": "s47",
+   "text": "Wouldn't it be something if the whole fleet were electric by 2029?",
+   "label": "no"
+  },
+  {
+   "id": "s48",
+   "text": "The depot team has been nothing short of heroic.",
+   "label": "no"
+  },
+  {
+   "id": "s49",
+   "text": "Nobody signs a lease again without Priyanka's initials on it.",
+   "label": "commits"
+  },
+  {
+   "id": "s50",
+   "text": "Maybe one day the Ghent office will pay for itself.",
+   "label": "no"
+  },
+  {
+   "id": "s51",
+   "text": "At this rate the car park will need its own postcode.",
+   "label": "no"
+  },
+  {
+   "id": "s52",
+   "text": "Every complaint gets a human reply before the day is out.",
+   "label": "commits"
+  },
+  {
+   "id": "s53",
+   "text": "The coffee machine remains our most dependable member of staff.",
+   "label": "no"
+  },
+  {
+   "id": "s54",
+   "text": "Discounts are off the table for anyone who hasn't paid the last bill.",
+   "label": "commits"
+  },
+  {
+   "id": "s55",
+   "text": "I suspect the spring launch will be harder than people think.",
+   "label": "no"
+  },
+  {
+   "id": "s56",
+   "text": "Nothing new goes on the menu without something coming off it.",
+   "label": "commits"
+  },
+  {
+   "id": "s57",
+   "text": "Any truck older than ten years doesn't leave the yard.",
+   "label": "commits"
+  },
+  {
+   "id": "s58",
+   "text": "Our rivals at Corrigan Tools now require two signatures on every order.",
+   "label": "no"
+  },
+  {
+   "id": "s59",
+   "text": "Bellwether Homes will freeze its prices until July, according to its chief executive.",
+   "label": "no"
+  },
+  {
+   "id": "s60",
+   "text": "Cash bonuses are out; time off is in.",
+   "label": "commits"
+  },
+  {
+   "id": "s61",
+   "text": "The app ships in Welsh or it doesn't ship.",
+   "label": "commits"
+  },
+  {
+   "id": "s62",
+   "text": "It may be worth asking whether the Perth store needs a manager at all.",
+   "label": "no"
+  },
+  {
+   "id": "s63",
+   "text": "Every business must, in the end, earn more than it spends.",
+   "label": "no"
+  },
+  {
+   "id": "s64",
+   "text": "I would love to see us in ten cities by 2030.",
+   "label": "no"
+  },
+  {
+   "id": "s65",
+   "text": "There is talk of a $5 million offer from a private buyer.",
+   "label": "no"
+  },
+  {
+   "id": "s66",
+   "text": "The new logo is, frankly, gorgeous.",
+   "label": "no"
+  },
+  {
+   "id": "s67",
+   "text": "Customer data does not leave the country, full stop.",
+   "label": "commits"
+  },
+  {
+   "id": "s68",
+   "text": "Interest rates will probably fall before the summer.",
+   "label": "no"
+  },
+  {
+   "id": "s69",
+   "text": "Whoever opens a supplier account also owns closing it.",
+   "label": "commits"
+  },
+  {
+   "id": "s70",
+   "text": "We keep three months of payroll in the bank and do not touch it.",
+   "label": "commits"
+  }
+ ],
+ "links": [
+  {
+   "id": "p1",
+   "goals": [
+    {
+     "id": "O1",
+     "goal": "Cut the share of patients who miss appointments from 18% to 9%",
+     "deadline": "2027-09-30"
+    },
+    {
+     "id": "O2",
+     "goal": "Open a second eye clinic in Marlow Bay",
+     "deadline": "2027-11-30"
+    },
+    {
+     "id": "O3",
+     "goal": "Bring yearly staff turnover below 12%",
+     "deadline": "2027-12-31"
+    }
+   ],
+   "memo": [
+    "Larkfield Eye Care lost more income to empty chairs last year than to any rival.",
+    "Most patients who do not turn up say they forgot or could not get through by phone.",
+    "Exit talks point to late rota changes as the main reason people leave.",
+    "Marlow Bay has no eye clinic within forty minutes' drive."
+   ],
+   "work": [
+    {
+     "id": "A1",
+     "action": "Publish rotas six weeks ahead",
+     "due": "2027-03-31",
+     "goal": "O3",
+     "certain": true
+    },
+    {
+     "id": "A2",
+     "action": "Agree a ten-year lease on the old post office",
+     "due": "2027-04-30",
+     "goal": "O2",
+     "certain": true
+    },
+    {
+     "id": "A3",
+     "action": "Send a text two days before each visit",
+     "due": "2027-02-26",
+     "goal": "O1",
+     "certain": true
+    },
+    {
+     "id": "A4",
+     "action": "Send the quarterly figures to the bank",
+     "due": "2027-04-15",
+     "goal": null,
+     "certain": true
+    },
+    {
+     "id": "A5",
+     "action": "Recruit two optometrists who live near the coast",
+     "due": "2027-08-31",
+     "goal": "O2",
+     "certain": false
+    },
+    {
+     "id": "A6",
+     "action": "Let people move their booking online at any hour",
+     "due": "2027-06-30",
+     "goal": "O1",
+     "certain": true
+    },
+    {
+     "id": "A7",
+     "action": "Pay for one professional course per employee each year",
+     "due": "2027-05-31",
+     "goal": "O3",
+     "certain": true
+    }
+   ]
+  },
+  {
+   "id": "p2",
+   "goals": [
+    {
+     "id": "O1",
+     "goal": "Raise the share of sales from repeat buyers to 45%",
+     "deadline": "2027-12-31"
+    },
+    {
+     "id": "O2",
+     "goal": "Cut the cost of delivering an order to $6",
+     "deadline": "2027-10-31"
+    },
+    {
+     "id": "O3",
+     "goal": "Start selling in Canada",
+     "deadline": "2027-09-30"
+    }
+   ],
+   "memo": [
+    "Tansy & Rook sells candles and home scents online.",
+    "New buyers now cost us more than their first order earns.",
+    "Glass jars break in transit, and we pay to send each one twice.",
+    "Our labels do not yet meet Canadian rules on language.",
+    "The team is small, so each project needs one clear owner."
+   ],
+   "work": [
+    {
+     "id": "A1",
+     "action": "Swap glass jars for tins on posted orders",
+     "due": "2027-05-28",
+     "goal": "O2",
+     "certain": true
+    },
+    {
+     "id": "A2",
+     "action": "Print all packaging in English and French",
+     "due": "2027-06-30",
+     "goal": "O3",
+     "certain": true
+    },
+    {
+     "id": "A3",
+     "action": "Offer a refill plan that renews every eight weeks",
+     "due": "2027-04-30",
+     "goal": "O1",
+     "certain": true
+    },
+    {
+     "id": "A4",
+     "action": "Appoint a customs broker",
+     "due": "2027-07-30",
+     "goal": "O3",
+     "certain": true
+    },
+    {
+     "id": "A5",
+     "action": "Renew the office insurance",
+     "due": "2027-03-15",
+     "goal": null,
+     "certain": true
+    },
+    {
+     "id": "A6",
+     "action": "Move stock to a warehouse nearer most customers",
+     "due": "2027-08-31",
+     "goal": "O2",
+     "certain": true
+    },
+    {
+     "id": "A7",
+     "action": "Put a handwritten note and a sample in each first parcel",
+     "due": "2027-03-31",
+     "goal": "O1",
+     "certain": true
+    },
+    {
+     "id": "A8",
+     "action": "Redesign the website home page",
+     "due": "2027-07-15",
+     "goal": null,
+     "certain": false
+    }
+   ]
+  },
+  {
+   "id": "p3",
+   "goals": [
+    {
+     "id": "O1",
+     "goal": "Reduce injuries at the plant by half",
+     "deadline": "2027-12-31"
+    },
+    {
+     "id": "O2",
+     "goal": "Lift output to 900 tonnes a week",
+     "deadline": "2027-10-29"
+    },
+    {
+     "id": "O3",
+     "goal": "Get no more than 25% of sales from any one customer",
+     "deadline": "2028-03-31"
+    },
+    {
+     "id": "O4",
+     "goal": "Cut energy use per tonne by 15%",
+     "deadline": "2028-06-30"
+    }
+   ],
+   "memo": [
+    "Brannock Castings makes iron parts for farm machinery.",
+    "One tractor maker buys 58% of what we pour.",
+    "The moulding line is the bottleneck; the furnaces wait for it most afternoons.",
+    "Nine of last year's fourteen injuries involved forklift trucks."
+   ],
+   "work": [
+    {
+     "id": "A1",
+     "action": "Hire a sales lead for the rail and water industries",
+     "due": "2027-04-30",
+     "goal": "O3",
+     "certain": true
+    },
+    {
+     "id": "A2",
+     "action": "Paint separate walkways and fit barriers in the yard",
+     "due": "2027-03-31",
+     "goal": "O1",
+     "certain": true
+    },
+    {
+     "id": "A3",
+     "action": "Add a second moulding machine",
+     "due": "2027-08-31",
+     "goal": "O2",
+     "certain": true
+    },
+    {
+     "id": "A4",
+     "action": "Capture furnace heat to warm the drying room",
+     "due": "2028-02-29",
+     "goal": "O4",
+     "certain": true
+    },
+    {
+     "id": "A5",
+     "action": "Prepare the yearly accounts for the auditor",
+     "due": "2027-05-31",
+     "goal": null,
+     "certain": true
+    },
+    {
+     "id": "A6",
+     "action": "Exhibit at a pump makers' fair",
+     "due": "2027-09-17",
+     "goal": "O3",
+     "certain": true
+    },
+    {
+     "id": "A7",
+     "action": "Put a speed limiter on every lift truck",
+     "due": "2027-05-14",
+     "goal": "O1",
+     "certain": true
+    },
+    {
+     "id": "A8",
+     "action": "Schedule melts back to back so furnaces are not reheated",
+     "due": "2027-07-30",
+     "goal": "O4",
+     "certain": false
+    }
+   ]
+  },
+  {
+   "id": "p4",
+   "goals": [
+    {
+     "id": "O1",
+     "goal": "Bring first-year customer losses down to 10%",
+     "deadline": "2027-11-30"
+    },
+    {
+     "id": "O2",
+     "goal": "Win 20 customers with more than 500 staff",
+     "deadline": "2027-12-17"
+    },
+    {
+     "id": "O3",
+     "goal": "Keep the service up 99.95% of the time",
+     "deadline": "2027-08-31"
+    }
+   ],
+   "memo": [
+    "Pellworm Software sells shift-planning tools to restaurants and hotels.",
+    "Customers who never finish setting up are gone within months.",
+    "Larger buyers ask for single sign-on before they will even take a call.",
+    "Three outages last year all traced back to one database."
+   ],
+   "work": [
+    {
+     "id": "A1",
+     "action": "Run a standby copy of the database in another region",
+     "due": "2027-05-31",
+     "goal": "O3",
+     "certain": true
+    },
+    {
+     "id": "A2",
+     "action": "Assign a setup coach to each new account for its first 60 days",
+     "due": "2027-03-31",
+     "goal": "O1",
+     "certain": true
+    },
+    {
+     "id": "A3",
+     "action": "Support log-in through a client's own identity system",
+     "due": "2027-06-30",
+     "goal": "O2",
+     "certain": true
+    },
+    {
+     "id": "A4",
+     "action": "Update the board pack template",
+     "due": "2027-02-26",
+     "goal": null,
+     "certain": true
+    },
+    {
+     "id": "A5",
+     "action": "Rehearse a failure every month",
+     "due": "2027-04-30",
+     "goal": "O3",
+     "certain": true
+    },
+    {
+     "id": "A6",
+     "action": "Hire two salespeople who have sold to hotel chains",
+     "due": "2027-04-16",
+     "goal": "O2",
+     "certain": true
+    },
+    {
+     "id": "A7",
+     "action": "Alert the account team when managers stop logging in",
+     "due": "2027-07-30",
+     "goal": "O1",
+     "certain": true
+    }
+   ]
+  },
+  {
+   "id": "p5",
+   "goals": [
+    {
+     "id": "O1",
+     "goal": "Fill 85% of seats across the season",
+     "deadline": "2027-12-31"
+    },
+    {
+     "id": "O2",
+     "goal": "Raise $1,500,000 for the roof",
+     "deadline": "2027-10-31"
+    },
+    {
+     "id": "O3",
+     "goal": "Have a third of the audience be under 30",
+     "deadline": "2028-05-31"
+    }
+   ],
+   "memo": [
+    "The Quillgate Theatre has a leaking roof and a loyal but ageing audience.",
+    "Weekend shows sell out while Tuesdays and Wednesdays play to half a house.",
+    "Past gifts have come from a small circle of local families.",
+    "Students tell us the price is less of a problem than not knowing anyone else who goes."
+   ],
+   "work": [
+    {
+     "id": "A1",
+     "action": "Host a dinner for families who have given before",
+     "due": "2027-04-24",
+     "goal": "O2",
+     "certain": true
+    },
+    {
+     "id": "A2",
+     "action": "Let local colleges run their own club nights in the bar",
+     "due": "2027-09-30",
+     "goal": "O3",
+     "certain": true
+    },
+    {
+     "id": "A3",
+     "action": "Sell midweek tickets at two for one",
+     "due": "2027-03-31",
+     "goal": "O1",
+     "certain": true
+    },
+    {
+     "id": "A4",
+     "action": "Apply to the heritage buildings fund",
+     "due": "2027-05-31",
+     "goal": "O2",
+     "certain": true
+    },
+    {
+     "id": "A5",
+     "action": "Review staff contracts",
+     "due": "2027-06-30",
+     "goal": null,
+     "certain": true
+    },
+    {
+     "id": "A6",
+     "action": "Put on a new play by a 24-year-old writer",
+     "due": "2027-11-12",
+     "goal": "O3",
+     "certain": false
+    },
+    {
+     "id": "A7",
+     "action": "Swap two poorly sold midweek dates for school matinees",
+     "due": "2027-08-31",
+     "goal": "O1",
+     "certain": false
+    }
+   ]
+  },
+  {
+   "id": "p6",
+   "goals": [
+    {
+     "id": "O1",
+     "goal": "Cut food thrown away by 40%",
+     "deadline": "2027-09-30"
+    },
+    {
+     "id": "O2",
+     "goal": "Open six new shops",
+     "deadline": "2028-03-31"
+    },
+    {
+     "id": "O3",
+     "goal": "Have own-label goods make up 30% of sales",
+     "deadline": "2027-12-31"
+    },
+    {
+     "id": "O4",
+     "goal": "Reduce time spent queuing to under three minutes",
+     "deadline": "2027-08-31"
+    }
+   ],
+   "memo": [
+    "Osterby Grocers runs 31 neighbourhood shops.",
+    "Bread and salad make up most of what we bin.",
+    "Queues are worst between five and seven in the evening.",
+    "Own-label lines earn twice the margin of branded ones, but shoppers do not trust them yet.",
+    "We have never opened more than two shops in a year."
+   ],
+   "work": [
+    {
+     "id": "A1",
+     "action": "Hold free tastings of our pasta sauces and biscuits",
+     "due": "2027-05-31",
+     "goal": "O3",
+     "certain": true
+    },
+    {
+     "id": "A2",
+     "action": "Bake in small batches through the day",
+     "due": "2027-04-30",
+     "goal": "O1",
+     "certain": true
+    },
+    {
+     "id": "A3",
+     "action": "Write a standard shop layout that builders can reuse",
+     "due": "2027-06-30",
+     "goal": "O2",
+     "certain": true
+    },
+    {
+     "id": "A4",
+     "action": "Add four self-service tills to each busy branch",
+     "due": "2027-07-31",
+     "goal": "O4",
+     "certain": true
+    },
+    {
+     "id": "A5",
+     "action": "Mark down salads from four in the afternoon",
+     "due": "2027-03-31",
+     "goal": "O1",
+     "certain": true
+    },
+    {
+     "id": "A6",
+     "action": "File the yearly tax return",
+     "due": "2027-09-15",
+     "goal": null,
+     "certain": true
+    },
+    {
+     "id": "A7",
+     "action": "Train twelve deputy managers to run a branch",
+     "due": "2027-11-30",
+     "goal": "O2",
+     "certain": true
+    },
+    {
+     "id": "A8",
+     "action": "Commission a customer survey",
+     "due": "2027-04-15",
+     "goal": null,
+     "certain": true
+    }
+   ]
+  }
+ ]
+}

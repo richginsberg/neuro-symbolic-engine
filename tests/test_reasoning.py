@@ -401,6 +401,46 @@ def test_claims_are_written_out_with_their_means(squeezed):
     assert "New action: Upsell" in new["A20"] and "no people or budget" in new["A20"] and "it adds 700,000 to enterprise arr" in new["A20"]
 
 
+def test_doing_the_same_with_less_is_a_claim(hpu):
+    cut = lambda *ops: hpu.claims({"summary": "x", "ops": list(ops)})
+    spend = lambda n: {"op": "set_edge", "id": "A9", "type": "consumes", "dst": "R1", "values": {"amount": n}}
+    text = cut(spend(100_000))["A9"]
+    assert "with $100,000 instead of $350,000 of" in text and "it still finishes by 2027-07-30" in text and "it still adds" in text
+    assert not cut(spend(400_000))  # more money for the same is no claim
+    gone = cut({"op": "remove_edge", "id": "A9", "type": "consumes", "dst": "R1"})["A9"]
+    assert "with $0 instead of $350,000 of" in gone
+    assert "with 1 instead of 2 of" in cut({"op": "set_edge", "id": "A9", "type": "consumes", "dst": "R3", "values": {"amount": 1}})["A9"]
+
+
+def test_money_moved_between_budgets_is_no_claim(hpu):
+    hpu.apply(Change("part", [Op("add_node", "R6", "Resource", values={"name": "Launch", "type": "budget", "capacity": 400_000})]))
+    assert not hpu.claims({"summary": "x", "ops": [{"op": "remove_edge", "id": "A9", "type": "consumes", "dst": "R1"},
+                                                    {"op": "add_edge", "id": "A9", "type": "consumes", "dst": "R6", "values": {"amount": 350_000}}]})
+
+
+def test_a_chat_model_can_judge_claims_too(squeezed):
+    from hpu.decision import COMMITS, UNREALISTIC, ChatDecider, DecisionError
+    seen = []
+
+    class Chat:
+        def __init__(self, answer):
+            self.answer = answer
+
+        def complete(self, system, user):
+            seen.append((system, user))
+            return self.answer
+    rows = json.dumps([{"n": 1, "why": "half the people", "verdict": "Unrealistic"}, {"n": 2, "why": "small", "verdict": "realistic"}, {"n": 9, "verdict": "realistic"}])
+    assert ChatDecider(Chat(rows)).realism({1: "a", 2: "b"}) == {1: (1.0, "half the people"), 2: (0.0, "small")}
+    assert "experienced operator" in seen[0][0] and seen[0][1] == "[1] a\n[2] b"
+    assert ChatDecider(Chat(rows)).probability("a", UNREALISTIC) == 1.0
+    with pytest.raises(DecisionError):
+        ChatDecider(Chat("no idea")).probability("a", UNREALISTIC)
+    with pytest.raises(DecisionError):
+        ChatDecider(Chat(rows)).probability("a", {"type": "noul", "instructions": "other"})
+    r = squeezed.repair(decider=ChatDecider(Chat(rows)))
+    assert all(p.doubts for p in r.plans if squeezed.claims(p.change))
+
+
 def test_no_judge_changes_nothing(squeezed):
     plain, content = squeezed.repair(), squeezed.repair(decider=Judge())
     assert [(p.title, p.utility) for p in plain.plans] == [(p.title, p.utility) for p in content.plans]

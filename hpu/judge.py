@@ -1,7 +1,7 @@
 """The Decision Engine inside the router: is what a repair plan claims believable?
 
 The verifier checks that a plan is consistent. It cannot know whether two people can really do four people's work.
-A plan's claims (an action done in less time, or adding more, than now) are written out as plain sentences with the
+A plan's claims (an action done in less time, with less money or fewer people, or adding more, than now) are written out as plain sentences with the
 action's people, budget and dates, and a decision model is asked about each one. It can only object: a plan the
 verifier refused stays refused, whatever the judge thinks."""
 from __future__ import annotations
@@ -43,6 +43,12 @@ def _days(a: dict) -> int:
     return (dt.date.fromisoformat(a["due"]) - dt.date.fromisoformat(a["start"])).days
 
 
+def _less(old: dict, new: dict) -> bool:
+    """Does it get by on less? Money is added up, so that moving it from one budget to another is no cut."""
+    money = lambda a: sum(n for n, _, kind in a["uses"].values() if kind == "budget")
+    return money(new) < money(old) or any(new["uses"].get(r, (0,))[0] < n for r, (n, _, kind) in old["uses"].items() if kind != "budget")
+
+
 def claims_of(hpu: "HPU", change: Change) -> dict[str, str]:
     """Action id -> what the change claims about it, in words. Moving an action without squeezing it claims nothing."""
     ids = {x for op in change.ops for x in (op.id, op.dst) if x}
@@ -53,7 +59,8 @@ def claims_of(hpu: "HPU", change: Change) -> dict[str, str]:
         new, old = after[i], before.get(i)
         more = {o: v for o, v in new["adds"].items() if v[0] > (old["adds"].get(o, (0,))[0] if old else 0)}
         faster = old is not None and _days(new) < _days(old)
-        if not more and not faster:
+        less = old is not None and _less(old, new)
+        if not more and not faster and not less:
             continue
         base = old or new
         text = (f"{'Action' if old else 'New action'}: {base['what']}, {base['start']} to {base['due']}, "
@@ -63,10 +70,15 @@ def claims_of(hpu: "HPU", change: Change) -> dict[str, str]:
         parts = []
         if old:
             changed = [_amount(u, old["uses"].get(r, (0,))[0]) for r, u in new["uses"].items() if u[0] != old["uses"].get(r, (0,))[0]]
+            changed += [_amount((0, *u[1:]), u[0]) for r, u in old["uses"].items() if u[0] and r not in new["uses"]]
             parts.append("with " + " and ".join(changed) if changed else "with no extra resources")
         if faster:
             parts.append(f"it can finish by {new['due']} instead of {old['due']}" if new["start"] == old["start"]
                          else f"it can run {new['start']} to {new['due']} instead of {old['start']} to {old['due']}")
+        elif less:
+            parts.append(f"it still finishes by {new['due']}")
+        if less:
+            parts += [f"it still adds {v:,} to {m}" for o, (v, m) in new["adds"].items() if v and o not in more and v >= old["adds"].get(o, (0,))[0]]
         for o, (v, m) in more.items():
             was = old["adds"].get(o) if old else None
             parts.append(f"it adds {v:,}" + (f" instead of {was[0]:,}" if was else "") + f" to {m}")

@@ -49,6 +49,8 @@ set -a && . config/llm.env && set +a && curl -sS -H "Authorization: Bearer $HPU_
 set -a && . config/decision.env && set +a && curl -sS "$HPU_DECISION_BASE_URL/health"
 ```
 
+A 404 from the second does not prove that the server is down: some deployments do not pass `/health` on, yet answer questions. Run the tests in step 4 to be sure.
+
 `HPU_LLM_MODEL` must match a name in the first reply. The second should say `"status": "ready"` and must not say `"checkpoint": "fake"`.
 
 ## 4. Run the tests
@@ -104,6 +106,23 @@ examples, not an accuracy measurement.
 - **Qwen with the Decision Engine:** it doubts Qwen's favourite claim, finishing A11 a month early with no extra resources (0.89). At first that left
   Qwen with no plan in 4 of 4 runs. Once the feedback spelled out how to add people to an action, 5 of 5 runs found one.
 - **Stalls:** two Qwen requests during development had not returned after 80 s or more. The cause is not known.
+
+### The two models side by side, 2026-12-24
+
+`tests/live/compare.py` asks both models about the 163 examples in `comparison.json`. Another author invented and labelled them after the questions and
+cut-offs were fixed. Qwen4-35B was asked in three orders, the Decision Engine twice.
+
+| | Qwen4-35B | Decision Engine | arithmetic, no model |
+|---|---|---|---|
+| unrealistic claims called doubtful (18) | 17, 17, 18 | 18, 18 | 17 |
+| realistic claims called fine (18) | 15, 18, 18 | 18, 18 | 18 |
+| commitments caught (32) | 32, 31, 32 | 31, 31 | |
+| other sentences flagged (38) | 1, 0, 0 | 1, 1 | |
+| clear goal links right (40) | 40, 40, 40 | 39, 39 | |
+
+The differences in accuracy are too small to mean anything. The Decision Engine gave the same probabilities both times and took about 0.13 s for an answer. Qwen
+gives reasons, and its verdicts moved a little with the order. **The claims are too easy:** the size of a change gives most labels away, as the
+arithmetic shows. One author labelled everything.
 
 ## 5. Try the whole path by hand
 
