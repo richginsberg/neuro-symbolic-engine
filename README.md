@@ -170,8 +170,9 @@ needed to settle the edit. For repairs the tiers run one after another.
 The default ceiling is L3. Models are called only with `--max-order L4` or `L5`, or an explicit `--llm`, and that sends plan
 content to the configured endpoint.
 
-A model's repair must clear every problem by itself. It may not raise a contribution without putting existing people or budget behind it, or
-invent a resource; an earlier finish or a backed increase is shown as an assumption and costs utility.
+A model's repair must clear every problem by itself. It may not say what work adds when the plan has no figure for it, change a
+metric, or invent a resource. It may raise a figure the plan has only in proportion to a resource the action already uses and gets more of. Such a
+raise is marked as an estimate; like an earlier finish, it is shown as an assumption and costs utility.
 
 The default tests use scripted replies. The [live tests](docs/live-tests.md) have been run against Qwen4-35B-A3B (FP8) and the Decision
 Engine (pplx-decider v1.3) on RunPod; results are in that guide. The Decision Engine checks

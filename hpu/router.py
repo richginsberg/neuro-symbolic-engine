@@ -15,6 +15,7 @@ from .decision import DecisionError
 from .judge import Judge
 from .heuristics import LLMCompiler, LLMError, LLMProposer, Proposal
 from .impact import rank_risks, telemetry_text
+from .rules import num
 from .search import RepairPlan, Search
 from .store import canonical, natural
 
@@ -148,26 +149,50 @@ class RepairReport:
 def claims(hpu: "HPU", ops: list) -> tuple[list[str], list[str]]:
     """What a model's plan asserts that the graph cannot support: (refused, assumed).
 
-    More contribution with no extra people or money behind it is refused: any gap could be closed that way.
-    With resources behind it, or for an earlier finish, the claim is shown with the plan and costs utility."""
+    A model may not say what work adds: any gap could be closed that way. It may only scale a figure the plan has, by no more than it scales
+    a resource the action already uses. That, and an earlier finish, is shown with the plan and costs utility."""
     refused, assumed, backed = [], [], set()
-    for op in ops:
-        if op.type == "consumes" and (op.values or {}).get("amount", 0) > _now(hpu, op, "amount"):
+    grown: dict[str, float] = {}  # action -> how many times as much of a resource it gets, at best
+    for op in {(op.id, op.dst): op for op in ops if op.type == "consumes"}.values():  # the last word on each
+        if op.op != "remove_edge" and (amount := (op.values or {}).get("amount") or 0) > (old := _now(hpu, op, "amount")):
             backed.add(op.id)
+            if old > 0:
+                grown[op.id] = max(grown.get(op.id, 1.0), amount / old)
     for op in ops:
         values = op.values or {}
+        node = hpu.store.node(op.id) if op.id in hpu.store.g else None
+        kind = node["type"] if node else op.type if op.op == "add_node" else None
         if op.op == "add_node" and op.type == "Resource":
             refused.append(f"{op.id} is a resource the company does not have")
-        if op.type == "supports" and (values.get("contribution") or 0) > (old := _now(hpu, op, "contribution")):
-            if op.id in backed:
-                assumed.append(f"{op.id} really adds {values['contribution']:,} toward {op.dst} (the model's figure, was {old:,})")
-            else:
-                refused.append(f"{op.id} is said to add {values['contribution']:,} toward {op.dst} instead of {old:,}, but gets no more people or budget")
+        if (kind == "Metric" and op.op in ("add_node", "set", "retire")) or op.type == "measured_by":
+            refused.append(f"{op.id} changes how a goal is measured or where it stands today, which is a fact and not a repair")
+        if op.type == "supports" and op.op in ("add_edge", "set_edge"):
+            if bool(values.get("realized", (edge := _edge(hpu, op)).get("realized"))) != bool(edge.get("realized")):
+                refused.append(f"{op.id} changes whether its result is already counted, which is a fact and not a repair")
+            new, old = values.get("contribution") or 0, _now(hpu, op, "contribution")
+            most = old * grown.get(op.id, 1.0)
+            if new > old and not old:
+                refused.append(f"{op.id} is said to add {new:,} toward {op.dst}, but the plan has no figure for that and you must not make one up")
+            elif new > most * (1 + 1e-6):
+                refused.append(f"{op.id} is said to add {new:,} toward {op.dst} instead of {old:,}, but " + (
+                    f"what it already uses grows by enough for {num(most)} at most" if op.id in grown else "gets no more of the people or budget it already uses"))
+            elif new > old:
+                assumed.append(f"{op.id} really adds {new:,} toward {op.dst} (the model's figure, was {old:,})")
         if op.op == "set" and "due_date" in values and op.id in hpu.store.g and op.id not in backed:
             due = hpu.store.node(op.id)["fields"].get("due_date")
             if due and str(values["due_date"]) < due:
                 assumed.append(f"{op.id} can finish by {values['due_date']} instead of {due} with no extra resources")
     return refused, assumed
+
+
+def marked(hpu: "HPU", change: Any) -> Any:
+    """The change with every contribution the model raised marked as an estimate, whatever the model says about it."""
+    for op in change.ops:
+        if op.type == "supports" and op.op in ("add_edge", "set_edge"):
+            op.values = {k: v for k, v in (op.values or {}).items() if k != "estimated"}
+            if (op.values.get("contribution") or 0) > _now(hpu, op, "contribution"):
+                op.values["estimated"] = True
+    return change
 
 
 def more_means(hpu: "HPU", ops: list) -> str:
@@ -176,8 +201,12 @@ def more_means(hpu: "HPU", ops: list) -> str:
     for i in sorted({op.id for op in ops if op.id in store.g and store.node(op.id)["type"] == "Action"}, key=natural):
         now += [f"{i} uses {e.get('amount') or 0:,} of {r}" for r, e in store.out(i, "consumes")]
     return ("To put more people or budget behind an action that already uses a resource, include a set_edge op of type consumes "
-            f"with the larger new total ({'; '.join(now) or 'none is in use now'}); use add_edge only for a resource it does not use yet. "
-            "Or claim less, or find another way")
+            f"with the larger new total ({'; '.join(now) or 'none is in use now'}). Its contribution may grow in the same proportion and no more. "
+            "Or claim less, or find another way. If only an unknown figure is missing, reply with an empty array: people have to supply it")
+
+
+def _edge(hpu: "HPU", op: Any) -> dict[str, Any]:
+    return (hpu.store.edge(op.id, op.type, op.dst) if op.id in hpu.store.g and op.dst in hpu.store.g else None) or {}
 
 
 def _now(hpu: "HPU", op: Any, name: str) -> Any:
@@ -370,7 +399,7 @@ class Router:
                     raise
                 except LLMError as err:
                     return str(err)
-                changes = [(p.title, hpu.typed(p.change)) for p in found]
+                changes = [(p.title, marked(hpu, hpu.typed(p.change))) for p in found]
                 states = [score(title, c) for title, c in changes if not claims(hpu, c.ops)[0]]
                 good = [s for s in states if s.signature and search.solves(s) and s.utility > root.utility and (concede or not s.concedes)]
                 good.sort(key=lambda s: -s.utility)

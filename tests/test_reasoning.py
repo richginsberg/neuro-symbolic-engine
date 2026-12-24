@@ -126,7 +126,9 @@ def test_impossible_request_is_not_dressed_up_as_solved(hpu):
     assert "None of these is acceptable" in r.to_text()
 
 
-BACKING = {"op": "add_edge", "id": "A7", "type": "consumes", "dst": "R1", "values": {"amount": 10_000}}
+BACKING = {"op": "set_edge", "id": "A7", "type": "consumes", "dst": "R3", "values": {"amount": 2.5}}
+MORE = {"op": "set_edge", "id": "A7", "type": "supports", "dst": "O3", "values": {"contribution": 600_000}}
+EARLY = {"op": "set", "id": "A11", "values": {"due_date": "2027-08-31"}}
 
 
 class Model:
@@ -138,14 +140,12 @@ class Model:
         return self.reply
 
 
-def test_models_are_called_only_when_allowed_and_checked(hpu):
-    hpu.edit_objective("O3", target_value="2x", deadline="2027-06-30")
+def test_models_are_called_only_when_allowed_and_checked(squeezed):
     bad = Model(json.dumps([{"title": "drop work", "change": {"summary": "x", "ops": [{"op": "retire", "id": "A9"}]}}]))
-    ops = [{"op": "set_edge", "id": "A7", "type": "supports", "dst": "O3", "values": {"contribution": 7_000_000}}, BACKING]
-    good = Model(json.dumps([{"title": "bigger hires", "change": {"summary": "x", "ops": ops}}]))
+    good = Model(json.dumps([{"title": "bigger hires", "change": {"summary": "x", "ops": [EARLY, MORE, BACKING]}}]))
     clients = {Order.L4_MODEL: bad, Order.L5_LLM: good}
-    assert not hpu.repair(clients).resolved and bad.calls == good.calls == 0  # the default ceiling is L3
-    r = hpu.repair(clients, max_order="L5")
+    assert not squeezed.repair(clients, max_states=1).resolved and bad.calls == good.calls == 0  # the default ceiling is L3
+    r = squeezed.repair(clients, max_order="L5", max_states=1)  # a search cut short, so the models are needed
     assert r.resolved and r.telemetry["order_used"] == "L5_LLM" and bad.calls and good.calls == 1
     assert orders(r.telemetry) == ["L1_RULES", "L2_GRADED", "L3_SEARCH", "L4_MODEL", "L5_LLM"]
 
@@ -173,12 +173,10 @@ def test_a_model_can_be_asked_not_to_give_anything_up(hpu):
 
 def test_model_is_told_when_its_plan_falls_short(squeezed):
     """Seen from Qwen4-35B: steps that only work together, offered as separate plans."""
-    early = {"op": "set", "id": "A11", "values": {"due_date": "2027-08-31"}}
-    more = {"op": "set_edge", "id": "A7", "type": "supports", "dst": "O3", "values": {"contribution": 1_400_000}}
     invented = [{"op": "add_node", "id": "R6", "type": "Resource", "values": {"name": "More money", "type": "budget", "capacity": 50_000}},
-                {**BACKING, "dst": "R6"}]
+                {**BACKING, "op": "add_edge", "dst": "R6"}]
     replies = [json.dumps([{"title": "t", "change": {"summary": "x", "ops": ops}}])
-               for ops in ([early], [early, more], [early, more, *invented], [early, more, BACKING])]
+               for ops in ([EARLY], [EARLY, MORE], [EARLY, MORE, *invented], [EARLY, MORE, BACKING])]
     prompts = []
 
     class Learns:
@@ -187,10 +185,56 @@ def test_model_is_told_when_its_plan_falls_short(squeezed):
             return replies[len(prompts) - 1]
     r = squeezed.repair({Order.L4_MODEL: Learns()}, order="L4")
     assert "leaves O3:uncovered" in prompts[1] and "of the 3,400,000" in prompts[1]
-    assert "gets no more people or budget" in prompts[2]  # a gap cannot be closed by declaring it closed
+    assert "gets no more of the people or budget" in prompts[2]  # a gap cannot be closed by declaring it closed
     assert "a resource the company does not have" in prompts[3]
     assert r.resolved and len(prompts) == 4 and r.plans[0].breakdown["assumptions"] == 6
-    assert "A11 can finish by 2027-08-31" in str(r.plans[0].assumes) and "A7 really adds 1,400,000" in str(r.plans[0].assumes)
+    assert "A11 can finish by 2027-08-31" in str(r.plans[0].assumes) and "A7 really adds 600,000" in str(r.plans[0].assumes)
+
+
+def adds(amount, a="A7", op="set_edge", **more):
+    return {"op": op, "id": a, "type": "supports", "dst": "O3", "values": {"contribution": amount, **more}}
+
+
+NEW = {"op": "add_node", "id": "A20", "type": "Action", "values": {"description": "Upsell", "start_date": "2027-06-01", "due_date": "2027-08-31"}}
+
+
+@pytest.mark.parametrize("ops, why", [
+    ([adds(900_000), BACKING], "for 625,000 at most"),  # a little more of a resource does not buy a lot more
+    ([adds(900_000), {"op": "add_edge", "id": "A7", "type": "consumes", "dst": "R1", "values": {"amount": 2}}], "gets no more of the people or budget it already uses"),
+    ([adds(600_000), BACKING, {**BACKING, "values": {"amount": 2}}], "gets no more of the people or budget it already uses"),  # given, then taken back
+    ([NEW, adds(900_000, "A20", "add_edge")], "the plan has no figure for that"),
+    ([adds(500_000, realized=True)], "already counted"),
+    ([{"op": "set", "id": "M2", "values": {"current_value": 4_000_000}}], "how a goal is measured"),
+])
+def test_a_model_cannot_close_a_gap_with_its_own_figures(squeezed, ops, why):
+    model = Model(json.dumps([{"title": "t", "change": {"summary": "x", "ops": [EARLY, *ops]}}]))
+    told = []
+    model.complete = lambda system, user: told.append(user) or model.reply
+    assert not squeezed.repair({Order.L4_MODEL: model}, order="L4").plans and why in told[1]
+
+
+def test_a_model_cannot_supply_a_figure_nobody_gave(hpu):
+    """Seen live: two goals had no figures, so the model wrote some that matched the gaps exactly, with 2 dollars of budget behind each."""
+    for a in ("A7", "A8", "A9", "A10", "A11"):
+        if hpu.store.edge(a, "supports", "O3"):
+            hpu.apply(hpu.typed({"summary": "x", "ops": [{"op": "remove_edge", "id": a, "type": "supports", "dst": "O3"}, {"op": "add_edge", "id": a, "type": "supports", "dst": "O3"}]}))
+    assert "add 0 of the" in str(hpu.status().findings)
+    token = [{"op": "add_edge", "id": "A7", "type": "consumes", "dst": "R1", "values": {"amount": 2}}, adds(3_000_000)]
+    told = []
+
+    class Invents:
+        def complete(self, system, user):
+            told.append(user)
+            return json.dumps([{"title": "t", "change": {"summary": "x", "ops": token}}]) if len(told) == 1 else "[]"
+    assert not hpu.repair({Order.L4_MODEL: Invents()}, order="L4", focus={"O3:uncovered"}).plans
+    assert len(told) == 2 and "you must not make one up" in told[1]  # an empty answer is taken as one
+
+
+def test_what_a_model_raises_is_marked_as_an_estimate(squeezed):
+    ops = [EARLY, adds(600_000, estimated=False), BACKING]
+    assert squeezed.repair({Order.L4_MODEL: Model(json.dumps([{"title": "t", "change": {"summary": "x", "ops": ops}}]))}, order="L4").resolved
+    squeezed.apply_proposal(1)
+    assert squeezed.store.edge("A7", "supports", "O3") == {"contribution": 600_000, "estimated": True}
 
 
 def test_missing_model_is_reported(hpu, monkeypatch):
@@ -327,9 +371,7 @@ def test_a_broken_judge_is_an_error_not_approval(squeezed):
     class Down:
         def probability(self, text, question):
             raise OSError("no route")
-    ops = [{"op": "set", "id": "A11", "values": {"due_date": "2027-08-31"}}, {**BACKING},
-           {"op": "set_edge", "id": "A7", "type": "supports", "dst": "O3", "values": {"contribution": 1_400_000}}]
-    model = Model(json.dumps([{"title": "t", "change": {"summary": "x", "ops": ops}}]))
+    model = Model(json.dumps([{"title": "t", "change": {"summary": "x", "ops": [EARLY, MORE, BACKING]}}]))
     for options in ({}, {"clients": {Order.L4_MODEL: model}, "order": "L4"}):
         with pytest.raises(DecisionError):
             squeezed.repair(decider=Down(), **options)
