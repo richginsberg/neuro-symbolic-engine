@@ -63,12 +63,15 @@ Beam search over sequences of 1 to 3 moves. The moves are the `repair` instructi
 far. `HPU.preview` applies a candidate, scores it, collects its next moves, and undoes it.
 
 `U = 100 - (unresolved findings + goal loosened + deadline slip + limits raised + risk moved to other objectives
-+ budget used + edits + assumptions)`, weights in `heuristics.json`. Changing a goal costs a flat charge on top of its
++ budget used + budget cut + edits + assumptions)`, weights in `heuristics.json`. Changing a goal costs a flat charge on top of its
 size, so it is a last resort. A plan is acceptable only if it clears every hard problem, introduces none, and scores
 above doing nothing.
 
 Some moves need an estimate the graph does not hold, such as what extra spend returns. Those instructions state
 the assumption, it is shown with the plan, and it costs utility.
+
+A budget cut assumes the action delivers as much with less money. For a share `s` cut it costs `budget_cut x s / (1 - s)`: 1 point at
+9%, 10 at half, 49 at 83%. Taking more than half counts as giving up work, so a single step that does it is weighed against other plans.
 
 ## Router
 | Order | Scale | Settles | Escalates when |

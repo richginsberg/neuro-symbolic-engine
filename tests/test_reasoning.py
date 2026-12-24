@@ -7,6 +7,7 @@ import pytest
 from hpu import HPU, CompileError, Order
 from hpu.cli import main
 from hpu.search import Search
+from hpu.store import Change, Op
 
 
 def state(hpu):
@@ -66,6 +67,39 @@ def test_switching_off_a_heuristic_removes_its_moves(squeezed):
     assert "R-COMPRESS" in squeezed.repair().plans[0].heuristics
     squeezed.load_heuristics({"id": "R-COMPRESS", "enabled": False})
     assert all("R-COMPRESS" not in p.heuristics for p in squeezed.repair().plans)
+
+
+def spend(hpu, **amounts):
+    hpu.apply(Change("spend", [Op("set_edge", a, "consumes", "R1", {"amount": n}) for a, n in amounts.items()]))
+    return hpu
+
+
+def test_a_deeper_budget_cut_costs_more(hpu):
+    plan = spend(hpu, A9=550_000).repair().plans[0]  # A14 would lose half of its 100K
+    assert plan.breakdown["budget cut"] == pytest.approx(10) and not plan.concedes
+    r = spend(hpu, A9=350_000, A14=300_000).repair().plans[0]  # A14 would lose a sixth of 300K
+    assert r.breakdown["budget cut"] == pytest.approx(2) and r.utility > plan.utility
+
+
+def test_a_cut_of_most_of_a_budget_is_not_the_easy_answer(hpu):
+    r = spend(hpu, A9=750_000).repair()  # the only single step takes 250K of A13's 300K
+    first, cut = r.plans[:2]
+    assert "relax constraint C1" in first.title and cut.title == "cut A13 spend on R1 by 250,000"
+    assert cut.concedes and first.utility > cut.utility
+    assert Search(hpu, weights={"budget_cut": 0}).run().plans[0].title == cut.title
+
+
+def test_moving_money_between_budgets_is_not_a_cut(hpu):
+    hpu.apply(Change("second budget", [Op("add_node", "R9", "Resource", values={"name": "Events", "type": "budget", "capacity": 500_000})]))
+    search = Search(hpu)
+    def cost(*ops):
+        return search.evaluate([{"title": "x", "ops": list(ops), "assumes": None}], expand=False).breakdown["budget cut"]
+    less = Op("set_edge", "A13", "consumes", "R1", {"amount": 100_000})
+    assert cost(less) == pytest.approx(20)
+    assert cost(less, Op("add_edge", "A13", "consumes", "R9", {"amount": 200_000})) == 0
+    assert cost(Op("remove_edge", "A13", "consumes", "R1")) == pytest.approx(990)  # finite, and never worth it
+    assert cost(Op("retire", "A13")) == 0  # dropped work has its own price
+    assert cost(Op("set_edge", "A12", "consumes", "R2", {"amount": 1})) == 0  # people are not money
 
 
 # ---- router ----

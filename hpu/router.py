@@ -130,7 +130,7 @@ class RepairReport:
                      if self.best_goal_loosening is not None else "")]
         for k, p in enumerate(self.plans, 1):
             lines.append(f"\n{k}. {p.title}\n   utility {p.utility:.1f}" + ("" if p.complete else "  PARTIAL: hard problems remain")
-                         + ("  concedes a goal or limit" if p.concedes else ""))
+                         + ("  concedes a goal, a limit or work" if p.concedes else ""))
             lines += [f"   - {t}" for t in p.tradeoffs]
             lines += [f"   assumes: {a}" for a in p.assumes]
             lines += [f"   DOUBTED {d}" for d in p.doubts]

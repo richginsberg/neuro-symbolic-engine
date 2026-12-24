@@ -57,12 +57,25 @@ class UtilityFunction:
         node = self.hpu.store.node(n)
         return 1 / math.sqrt(node["fields"]["priority"]) if node["type"] == "Objective" else 1.0
 
+    def _cuts(self, delta: dict) -> list[float]:
+        """For each action that goes on with less money, the share it loses. A cut assumes the action still delivers what it
+        did: at half the money each dollar must do twice as much, at a tenth ten times. s / (1 - s) is that extra."""
+        store, money = self.hpu.store, {}
+        for key in sorted(delta["before"]["edges"]):
+            a, kind, r = key.split("|")
+            if kind != "consumes" or store.node(r)["fields"]["type"] != "budget" or store.node(a)["retired"]:
+                continue
+            was, now = money.get(a, (0, 0))  # over all budgets, so that moving money from one to another is no cut
+            old, new = delta["before"]["edges"][key] or {}, delta["after"]["edges"][key] or {}
+            money[a] = was + old.get("amount", 0), now + new.get("amount", 0)
+        return [min(0.99, 1 - now / was) for was, now in money.values() if now < was]
+
     def breakdown(self, delta: dict, moves: int, assumptions: int) -> tuple[dict[str, float], bool]:
         """(cost per component, does it give up a goal, a limit or work). The second does not depend on
         the weights: a concession is still one when it is priced at zero."""
         w, store = self.w, self.hpu.store
         cost = dict.fromkeys(("unresolved findings", "goal changed", "target loosened", "deadline slip", "limits raised",
-                              "work dropped", "risk to other objectives", "budget used", "edits", "assumptions"), 0.0)
+                              "work dropped", "budget cut", "risk to other objectives", "budget used", "edits", "assumptions"), 0.0)
         gave_up = False
         worst: dict[tuple[str, str], float] = {}
         for n, found in store.derived.items():
@@ -96,6 +109,9 @@ class UtilityFunction:
             elif old["type"] == "Action" and new["retired"]:
                 gave_up = True
                 cost["work dropped"] += w["work_dropped"]
+        cuts = self._cuts(delta)
+        cost["budget cut"] = w["budget_cut"] * math.fsum(s / (1 - s) for s in cuts)
+        gave_up = gave_up or any(s > 0.5 + 1e-9 for s in cuts)  # with most of its money gone, it is hardly the same work
         for o in self.objectives:
             if o not in self.focus and (rise := self._risk(o) - self.start_risk[o]) > 1e-9:
                 cost["risk to other objectives"] += w["risk_moved"] * rise * self._weight(o)
@@ -136,7 +152,7 @@ class RepairPlan:
     change: dict[str, Any]
     verdict: dict[str, Any]
     complete: bool                    # clears every hard problem it was asked about
-    concedes: bool                    # loosens a goal or raises a limit
+    concedes: bool                    # loosens a goal, raises a limit, or drops work or most of its budget
     doubts: list[str] = field(default_factory=list)  # claims a decision model found unrealistic
 
     def proposal(self) -> Proposal:

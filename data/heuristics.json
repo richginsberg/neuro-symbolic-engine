@@ -3,7 +3,7 @@
  "utility": {
   "unresolved": {"uncovered": 60, "violated": 25, "conflict": 25, "invalid": 8, "violated_soft": 4, "stale": 3, "warning": 1},
   "goal_changed": 15, "target_loosened": 100, "deadline_month": 10,
-  "limit_raised": 12, "limit_raised_share": 40, "work_dropped": 5,
+  "limit_raised": 12, "limit_raised_share": 40, "work_dropped": 5, "budget_cut": 10,
   "risk_moved": 25, "budget_used": 10, "edit": 1, "assumption": 3
  },
  "heuristics": [
