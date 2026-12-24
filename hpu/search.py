@@ -214,6 +214,19 @@ class Search:
         state.verdict = hpu.preview(Change(" + ".join(m["title"] for m in moves), state.ops), probe)
         return state
 
+    def _undoes(self, moves: list[dict]) -> bool:
+        """Raises what an action uses and then cuts it, or the reverse. Such a plan would keep what the extra was to bring
+        and give the extra back."""
+        store, now, ways = self.hpu.store, {}, {}
+        for op in (op for m in moves for op in m["ops"] if op.type == "consumes" and op.op == "set_edge" and "amount" in (op.values or {})):
+            key, new = (op.id, op.dst), op.values["amount"]
+            known = op.id in store and op.dst in store
+            old = now.get(key, ((store.edge(op.id, "consumes", op.dst) if known else None) or {}).get("amount", new))
+            if new != old:
+                ways.setdefault(key, set()).add(new > old)
+            now[key] = new
+        return any(len(w) > 1 for w in ways.values())
+
     def solves(self, s: _State) -> bool:
         return s.verdict.ok and self.focus <= set(s.verdict.resolves)
 
@@ -225,7 +238,7 @@ class Search:
         frontier, done, partial = [root], [], []
         tried, seen = set(), {root.signature}
         explored, loosening = 0, None
-        pruned = {"invalid": 0, "duplicate": 0, "harmful": 0, "beam": 0}
+        pruned = {"invalid": 0, "duplicate": 0, "harmful": 0, "contradictory": 0, "beam": 0}
         stopped = False
         for level in range(1, depth + 1):
             children = []
@@ -235,6 +248,9 @@ class Search:
                     key = frozenset(_key(m) for m in moves)
                     if len(key) < len(moves) or key in tried:
                         pruned["duplicate"] += 1
+                        continue
+                    if self._undoes(moves):
+                        pruned["contradictory"] += 1
                         continue
                     if explored >= max_states:
                         stopped = True

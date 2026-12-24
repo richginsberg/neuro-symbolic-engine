@@ -74,19 +74,40 @@ def spend(hpu, **amounts):
     return hpu
 
 
+def finish(hpu, *actions):
+    hpu.apply(Change("done", [Op("set", a, values={"status": "done"}) for a in actions]))
+
+
 def test_a_deeper_budget_cut_costs_more(hpu):
-    plan = spend(hpu, A9=550_000).repair().plans[0]  # A14 would lose half of its 100K
-    assert plan.breakdown["budget cut"] == pytest.approx(10) and not plan.concedes
-    r = spend(hpu, A9=350_000, A14=300_000).repair().plans[0]  # A14 would lose a sixth of 300K
-    assert r.breakdown["budget cut"] == pytest.approx(2) and r.utility > plan.utility
+    """50K too much: A9 would lose an eleventh of its money, A14 half."""
+    big, small = spend(hpu, A9=550_000).repair().plans[:2]
+    assert (big.title, small.title) == ("cut A9 spend on R1 by 50,000", "cut A14 spend on R1 by 50,000")
+    assert big.breakdown["budget cut"] == pytest.approx(1) and small.breakdown["budget cut"] == pytest.approx(10)
+    assert big.utility > small.utility and not small.concedes
+
+
+def test_a_larger_action_is_offered_when_the_least_important_cannot_cover_it(unwritten):
+    plans = spend(unwritten, A10=600_000, A13=310_000).repair().plans  # 60K too much; A14 has 100K
+    assert plans[0].title == "cut A10 spend on R1 by 60,000"
+    plans = spend(unwritten, A14=50_000, A13=360_000).repair().plans  # still 60K too much, and A14 has only 50K
+    assert plans[0].title == "cut A10 spend on R1 by 60,000" and not any("cut A14" in p.title for p in plans)
 
 
 def test_a_cut_of_most_of_a_budget_is_not_the_easy_answer(hpu):
+    finish(hpu, "A9", "A10")
     r = spend(hpu, A9=750_000).repair()  # the only single step takes 250K of A13's 300K
     first, cut = r.plans[:2]
     assert "relax constraint C1" in first.title and cut.title == "cut A13 spend on R1 by 250,000"
     assert cut.concedes and first.utility > cut.utility
     assert Search(hpu, weights={"budget_cut": 0}).run().plans[0].title == cut.title
+
+
+def test_no_plan_raises_spending_and_takes_it_back(squeezed):
+    """More money is assumed to bring more. Giving it back afterwards must not keep the gain."""
+    r = Search(squeezed).run(top=50)
+    assert len(r.plans) > 5 and r.stats["pruned"]["contradictory"]
+    for p in r.plans:
+        assert not any(f"more of R1 on {a}" in p.title and f"cut {a} spend" in p.title for a in ("A9", "A10", "A13", "A14"))
 
 
 def test_moving_money_between_budgets_is_not_a_cut(hpu):
@@ -111,13 +132,14 @@ def unwritten(hpu):
 
 def test_an_overspent_budget_without_a_written_limit_offers_a_cut(unwritten):
     r = spend(unwritten, A9=650_000).repair()  # 1.35M is needed
-    p = r.plans[0]
+    p = next(p for p in r.plans if "A14" in p.title)
     assert r.resolved and p.title == "cut A14 spend on R1 by 50,000" and p.heuristics == ["R-CUT-OVERSPEND"]
     assert p.assumes == ["A14 still delivers its contribution on a smaller budget"]
-    assert not unwritten.apply_proposal(1).invalid and unwritten.store.edge("A14", "consumes", "R1")["amount"] == 50_000
+    assert not unwritten.apply_proposal(r.plans.index(p) + 1).invalid and unwritten.store.edge("A14", "consumes", "R1")["amount"] == 50_000
 
 
 def test_a_large_cut_is_weighed_against_a_larger_budget(unwritten):
+    finish(unwritten, "A9", "A10")
     plans = spend(unwritten, A9=850_000).repair().plans  # 250K of A13's 300K would have to go
     assert [p.title for p in plans[:2]] == ["raise R1 capacity to 1,550,000", "cut A13 spend on R1 by 250,000"]
 
@@ -128,7 +150,7 @@ def test_a_written_limit_decides_the_cut(hpu):
 
 
 def test_money_already_spent_is_not_cut(unwritten):
-    unwritten.apply(Change("done", [Op("set", a, values={"status": "done"}) for a in ("A9", "A10", "A13", "A14")]))
+    finish(unwritten, "A9", "A10", "A13", "A14")
     assert not any("cut" in p.title for p in spend(unwritten, A14=400_000).repair().plans)
 
 
