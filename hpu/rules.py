@@ -152,9 +152,61 @@ def is_active(r: Reader, o: str) -> bool:
     return r.alive(o) and r.get(o, "status") == "active"
 
 
+def parts(r: Reader, res: str) -> list[str]:
+    """The budgets directly inside this one."""
+    return [b for b, _ in r.inn(res, "part_of") if r.alive(b)]
+
+
+def larger(r: Reader, res: str) -> list[str]:
+    """The budgets this one is inside of, nearest first."""
+    out = [b for b, _ in r.out(res, "part_of") if r.alive(b)]
+    return out + [x for b in out for x in larger(r, b)]
+
+
+def drawn(r: Reader, a: str) -> list[str]:
+    """What an action uses, including the larger budgets that its budgets are part of."""
+    own = [x for x, _ in r.out(a, "consumes")]
+    return list(dict.fromkeys(own + [y for x in own for y in larger(r, x)]))
+
+
+def _entered(r: Reader, res: str) -> dict[str, dict[str, float]]:
+    """action -> {this budget or one inside it: the amount entered against it}"""
+    out: dict[str, dict[str, float]] = {}
+    for a, e in r.inn(res, "consumes"):
+        if r.alive(a) and r.get(a, "status") != "invalidated":
+            out.setdefault(a, {})[res] = e["amount"]
+    for b in parts(r, res):
+        for a, given in _entered(r, b).items():
+            out.setdefault(a, {}).update(given)
+    return out
+
+
+def _total(r: Reader, res: str, given: dict[str, float]) -> float:
+    """What one action takes from a budget. An amount entered against the larger budget is the whole, so money entered at both levels counts once."""
+    inside = [_total(r, b, given) for b in parts(r, res)]
+    return max(given.get(res, 0), math.fsum(inside)) if inside else given.get(res, 0)
+
+
 def consumers(r: Reader, res: str) -> list[tuple[str, float]]:
-    return [(a, e["amount"]) for a, e in r.inn(res, "consumes")
-            if r.alive(a) and r.get(a, "status") != "invalidated"]
+    return [(a, _total(r, res, given)) for a, given in _entered(r, res).items()]
+
+
+def cuts(r: Reader, res: str, over: list[str], cut: float) -> list[list]:
+    """[action, budget, amount now]: where taking `cut` away brings use of `res` down by as much. Offers the action that fits last and the one that
+    uses most. The money comes out of a smaller budget when that is where it was entered."""
+    entered = {a: given for a, given in _entered(r, res).items() if r.get(a, "status") != "done"}
+    late, uses = [a for a in over if a in entered], {a: _total(r, res, given) for a, given in entered.items()}
+    out = []
+    for a in sorted({*late[-1:], *([max(uses, key=uses.__getitem__)] if uses else [])}, key=natural):
+        works = [(x, n) for x, n in entered[a].items() if n > cut and _total(r, res, {**entered[a], x: n - cut}) <= uses[a] - cut + EPS]
+        if works:
+            out.append([a, *max(works, key=lambda w: w[1])])
+    return out
+
+
+def entered_once(r: Reader, a: str, res: str) -> bool:
+    """False for a larger budget when the action also spends from one inside it: its amount there repeats that."""
+    return not any(res in larger(r, x) for x, _ in r.out(a, "consumes"))
 
 
 def peak(r: Reader, users: list[tuple[str, float]]) -> tuple[float, str | None]:
@@ -298,13 +350,13 @@ def demand(r: Reader, res: str, concurrent: bool) -> dict:
 
 
 def headroom(r: Reader, res: str) -> float:
-    """Budget left under the capacity and every hard usage limit on it."""
+    """Budget left under the capacity and every hard usage limit on it, and on any larger budget it is part of."""
     limits = [r.get(res, "capacity")]
     for c, _ in r.out(res, "constrained_by"):
         b = bound(r.get(c, "expression")) if r.alive(c) and r.get(c, "severity") == "hard" else None
         if b and (b["fn"], b["ref"]) == ("usage", res) and b["op"][0] == "<":
             limits.append(b["limit"])
-    return min(limits) - usage(r, res, consumers(r, res), False)
+    return min([min(limits) - usage(r, res, consumers(r, res), False), *(headroom(r, b) for b, _ in r.out(res, "part_of") if r.alive(b))])
 
 
 def spare(r: Reader, res: str, start: str, due: str, ignoring: str = "") -> float:
@@ -383,7 +435,7 @@ FUNCS: hif.Funcs = {
         "links_out": Reader.out, "links_in": Reader.inn,
         "out": lambda r, n, t: [x for x, _ in r.out(n, t)], "inn": lambda r, n, t: [x for x, _ in r.inn(n, t)],
         "active": is_active, "unmet": unmet, "excess": excess, "overrun": overrun, "overflow": overflow,
-        "demand": demand, "headroom": headroom, "spare": spare, "ready": ready, "progress": progress}.items()},
+        "demand": demand, "headroom": headroom, "drawn": drawn, "cuts": cuts, "entered_once": entered_once, "spare": spare, "ready": ready, "progress": progress}.items()},
     **{name: (fn, False) for name, fn in {
         "len": len, "sum": lambda xs: math.fsum(xs), "min": min, "max": max, "abs": abs, "round": round,
         "any": any, "all": all, "first": lambda xs: xs[0] if xs else None, "last": lambda xs: xs[-1] if xs else None,

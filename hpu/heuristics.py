@@ -180,7 +180,7 @@ def _schema_text() -> str:
         for t in NODE_TYPES)
     edges = "\n".join(f"  {t}: " + ", ".join(sorted(f"{a}->{b}" for a, b in pairs))
                       + (f"  attributes: {', '.join(a + '*' * required for a, (_, required) in attrs.items() if a not in PEOPLE_ONLY)}" if attrs else "")
-                      for t, (pairs, attrs) in EDGE_TYPES.items())
+                      for t, (pairs, attrs) in EDGE_TYPES.items() if t not in PEOPLE_ONLY)
     return (f"* marks what is required.\nNode types and fields:\n{nodes}\nEdge types:\n{edges}\n"
             'An op is {"op": "add_node|set|retire|add_edge|set_edge|remove_edge", "id": node or source id, '
             '"type": node type (add_node) or edge type, "dst": target id (edges), "values": {...}}. '

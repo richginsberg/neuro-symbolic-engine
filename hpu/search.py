@@ -43,8 +43,9 @@ class UtilityFunction:
         self.objectives = hpu.store.ids("Objective")
         self.start_risk = {o: self._risk(o) for o in self.objectives}
         self.reader = hpu.reader()
+        # A budget inside a larger one is left out: its spending already counts there.
         self.start_use = {r: self._use(r) for r in hpu.store.ids("Resource")
-                          if hpu.store.node(r)["fields"]["type"] == "budget"}
+                          if hpu.store.node(r)["fields"]["type"] == "budget" and not hpu.store.out(r, "part_of")}
 
     def _risk(self, o: str) -> float:
         fact = self.hpu.engine.facts.get(o, {}).get("risk")

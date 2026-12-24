@@ -188,16 +188,16 @@ class Store:
             raise StoreError(f"{node_id} was removed; roll that change back to edit it again")
         return d
 
-    def _check_acyclic(self, src: str, dst: str) -> None:
-        """Would src -depends_on-> dst close a loop? Follows existing dependencies from dst."""
+    def _check_acyclic(self, src: str, dst: str, etype: str = "depends_on") -> None:
+        """Would src -etype-> dst close a loop? Follows existing links from dst."""
         stack, seen = [dst], set()
         while stack:
             n = stack.pop()
             if n == src:
-                raise StoreError(f"dependency {src} -> {dst} would create a cycle")
+                raise StoreError(f"{'dependency' if etype == 'depends_on' else etype} {src} -> {dst} would create a cycle")
             if n not in seen:
                 seen.add(n)
-                stack += [v for v, _ in self.out(n, "depends_on")]
+                stack += [v for v, _ in self.out(n, etype)]
 
     def _validate_edge(self, key: EdgeKey, attrs: dict[str, Any]) -> None:
         src, etype, dst = key
@@ -207,6 +207,12 @@ class Store:
                 raise OntologyError(f"{src} -{etype}-> {dst}: via {via!r} is not a Dependency")
         if etype == "depends_on":
             self._check_acyclic(src, dst)
+        if etype == "part_of":
+            if other := [n for n in (src, dst) if self.node(n)["fields"]["type"] != "budget"]:
+                raise OntologyError(f"{src} -part_of-> {dst}: {other[0]} is not a budget")
+            if others := [b for b, _ in self.out(src, "part_of") if b != dst]:
+                raise StoreError(f"{src} is already part of {others[0]}")
+            self._check_acyclic(src, dst, "part_of")
 
     def _execute(self, op: Op, homes: dict[str, str]) -> None:
         if op.op not in OP_KINDS:

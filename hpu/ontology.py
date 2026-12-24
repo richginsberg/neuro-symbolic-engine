@@ -127,7 +127,7 @@ ID_PREFIX = {"Intent": "I", "Strategy": "S", "Objective": "O", "Plan": "P", "Act
              "Assumption": "H"}
 
 ANY = tuple(NODE_TYPES)
-PEOPLE_ONLY = {"standalone", "estimated"}  # fields that record a person's judgement: models are not told of them
+PEOPLE_ONLY = {"standalone", "estimated", "part_of"}  # fields and links that record a person's judgement: models are not told of them
 # edge type -> (allowed (source, target) pairs, {attr: (kind, required)})
 EDGE_TYPES: dict[str, tuple[set[tuple[str, str]], dict[str, tuple[str, bool]]]] = {
     "realizes": ({("Strategy", "Intent")}, {}),
@@ -139,6 +139,8 @@ EDGE_TYPES: dict[str, tuple[set[tuple[str, str]], dict[str, tuple[str, bool]]]] 
     "constrained_by": ({(t, "Constraint") for t in ANY if t != "Constraint"}, {}),
     "measured_by": ({("Objective", "Metric")}, {}),
     "consumes": ({("Action", "Resource")}, {"amount": ("amount", True)}),
+    # A budget inside a larger one: what is spent from it counts toward the larger one too.
+    "part_of": ({("Resource", "Resource")}, {}),
     # contribution: planned movement toward the target, in metric units, always positive.
     # realized: already included in the metric's current_value, so not counted again.
     # estimated: the contribution is somebody's estimate, or was worked out, rather than stated in the plan's source.

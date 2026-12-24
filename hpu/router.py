@@ -166,6 +166,8 @@ def claims(hpu: "HPU", ops: list) -> tuple[list[str], list[str]]:
             refused.append(f"{op.id} is a resource the company does not have")
         if (kind == "Metric" and op.op in ("add_node", "set", "retire")) or op.type == "measured_by":
             refused.append(f"{op.id} changes how a goal is measured or where it stands today, which is a fact and not a repair")
+        if op.type == "part_of":
+            refused.append(f"{op.id} changes which budget is part of which, which is a fact and not a repair")
         if op.type == "supports" and op.op in ("add_edge", "set_edge"):
             if bool(values.get("realized", (edge := _edge(hpu, op)).get("realized"))) != bool(edge.get("realized")):
                 refused.append(f"{op.id} changes whether its result is already counted, which is a fact and not a repair")

@@ -75,6 +75,10 @@ A budget cut assumes the action delivers as much with less money. For a share `s
 Work that is done keeps its money. Two actions are offered for a cut: the one that fits the budget last, and the one with the most
 money, which loses the smallest share.
 
+A budget can be `part_of` a larger one. What an action uses then counts at every level, once: an amount entered against the larger budget is the
+whole, so the larger of it and the sum of its parts is used. A cut lands where the money was entered, and free money is what every level leaves.
+Only people set these links; models are not told of them and may not change them.
+
 ## Router
 | Order | Scale | Settles | Escalates when |
 |---|---|---|---|
