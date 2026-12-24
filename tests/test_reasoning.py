@@ -102,6 +102,36 @@ def test_moving_money_between_budgets_is_not_a_cut(hpu):
     assert cost(Op("set_edge", "A12", "consumes", "R2", {"amount": 1})) == 0  # people are not money
 
 
+@pytest.fixture
+def unwritten(hpu):
+    """R1 with no written limit: only its size, 1.3M."""
+    hpu.apply(Change("no limits", [Op("retire", "C1"), Op("retire", "C3")]))
+    return hpu
+
+
+def test_an_overspent_budget_without_a_written_limit_offers_a_cut(unwritten):
+    r = spend(unwritten, A9=650_000).repair()  # 1.35M is needed
+    p = r.plans[0]
+    assert r.resolved and p.title == "cut A14 spend on R1 by 50,000" and p.heuristics == ["R-CUT-OVERSPEND"]
+    assert p.assumes == ["A14 still delivers its contribution on a smaller budget"]
+    assert not unwritten.apply_proposal(1).invalid and unwritten.store.edge("A14", "consumes", "R1")["amount"] == 50_000
+
+
+def test_a_large_cut_is_weighed_against_a_larger_budget(unwritten):
+    plans = spend(unwritten, A9=850_000).repair().plans  # 250K of A13's 300K would have to go
+    assert [p.title for p in plans[:2]] == ["raise R1 capacity to 1,550,000", "cut A13 spend on R1 by 250,000"]
+
+
+def test_a_written_limit_decides_the_cut(hpu):
+    plans = spend(hpu, A9=750_000).repair(order="L3").plans  # 1.45M needed, 1.3M there, 1.2M allowed
+    assert not any("R-CUT-OVERSPEND" in p.heuristics for p in plans)
+
+
+def test_money_already_spent_is_not_cut(unwritten):
+    unwritten.apply(Change("done", [Op("set", a, values={"status": "done"}) for a in ("A9", "A10", "A13", "A14")]))
+    assert not any("cut" in p.title for p in spend(unwritten, A14=400_000).repair().plans)
+
+
 # ---- router ----
 def orders(t):
     return [e["to"] for e in t["escalations"]]

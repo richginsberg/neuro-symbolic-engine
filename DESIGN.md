@@ -72,6 +72,7 @@ the assumption, it is shown with the plan, and it costs utility.
 
 A budget cut assumes the action delivers as much with less money. For a share `s` cut it costs `budget_cut x s / (1 - s)`: 1 point at
 9%, 10 at half, 49 at 83%. Taking more than half counts as giving up work, so a single step that does it is weighed against other plans.
+Work that is done keeps its money.
 
 ## Router
 | Order | Scale | Settles | Escalates when |
