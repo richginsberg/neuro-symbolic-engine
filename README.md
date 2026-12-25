@@ -256,3 +256,13 @@ hpu.save()                         # ConflictError if another writer got there f
 - The library never reads model settings from the environment. Only the `hpu` command does, and `from_env()` if you call it.
 - Use `ingest_text` for text from outside. `ingest` treats a string without a line break as a file path.
 - `result.dismiss([29], actor, note)` settles sentences on the stored result, without running the extraction again.
+
+## License
+
+The source is available for noncommercial use under the [PolyForm Noncommercial License 1.0.0](LICENSE.md). This is not an open source license.
+
+- **Allowed without asking:** any noncommercial purpose, including personal study, research and hobby projects, and use by charities, schools, public research organizations and government institutions.
+- **Commercial use needs a separate license.** To ask for one, open an issue.
+- If you pass on a copy, include `LICENSE.md` and the line in `NOTICE`.
+
+This is a summary. The terms in `LICENSE.md` are what counts.
