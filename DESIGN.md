@@ -45,6 +45,25 @@ The LLM is one end of a spectrum, not the default. Each request goes to the lowe
 A file loaded later is an overlay: a record with a known id patches it (`{"id": "A-OVERDUE", "enabled": false}`),
 a new id adds one.
 
+## Rule layers and exceptions
+`RuleStack` lays core (0), domain (1) and learned (2) records over each other. A patch that only tunes a record (`enabled`, `salience`, `certainty`, `params`, `note`) leaves it in
+its layer; one that rewrites it moves it to layer 2. Core and `locked` records take no patch from above.
+
+```json
+{"id": "W-SCHEDULE", "kind": "evaluate", "target_type": "Action", "salience": 65, "supersedes": ["A-SCHEDULE"], "suppress": true,
+ "requires_facts": ["buffer_verified"], "when": [{"edge": "self -depends_on-> ?b"}, "..."],
+ "then": {"level": "warning", "message": "its buffer absorbs {b}", "covers": "f.data.upstream == b"}}
+```
+- Per node the order is: facts that some heuristic requires, findings, exceptions, all other facts. A required fact may therefore not be derived from the node's own findings.
+  This is checked on loading, and it is what keeps the fixpoint unique.
+- An exception needs a higher salience than its target, and cannot supersede another exception. Where two cover the same finding, the higher salience wins.
+- Its facts must come from layers 0 and 1 only, so that nothing learned can justify itself.
+- Without `covers` it applies only where the target found a single thing. `A-SCHEDULE` fires once per predecessor, and an exception for one must not hide another.
+- With `suppress` the finding goes to `Engine.suppressed`; without, the exception's own finding replaces it, with the old one in its trace.
+
+`pack_hash` covers the resulting records and weights, but not notes or loading order, plus `INTERPRETER`, a number to raise when a primitive changes its answer. A strict replay
+recomputes the hash and refuses if it differs.
+
 ## Graded reasoning
 - `confidence = certainty(rule) x evidence`, where the evidence for a chained finding is its cause's confidence.
 - `degree` in 0..1. `saturate(x) = x / (1 + x)` for overruns (15% gives 0.13, 100% gives 0.5);

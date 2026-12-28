@@ -398,11 +398,12 @@ class Store:
 
     # ---- log --------------------------------------------------------------------------------
     def append_log(self, kind: str, summary: str, ops: list[Op], delta: dict, chunks: list[str],
-                   timestamp: str, reverts: str | None = None, actor: str | None = None) -> dict[str, Any]:
+                   timestamp: str, reverts: str | None = None, actor: str | None = None,
+                   pack_hash: str | None = None) -> dict[str, Any]:
         entry = {"id": f"CH{len(self.log) + 1:04d}", "kind": kind, "summary": summary,
                  "ops": [asdict(o) for o in ops], "before": delta["before"],
                  "after": delta["after"], "chunks": chunks, "timestamp": timestamp,
-                 "reverts": reverts, "actor": actor}
+                 "reverts": reverts, "actor": actor, "pack_hash": pack_hash}
         self.log.append(entry)
         return entry
 

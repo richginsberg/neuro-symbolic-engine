@@ -246,9 +246,9 @@ def solve(steps: list[Step], env: Env, k: int = 0) -> Iterator[Env]:
 
 
 # ---- records -----------------------------------------------------------------------------------------
-_COMMON = {"id", "kind", "target_type", "salience", "certainty", "when", "then", "enabled", "note"}
-_FIELDS = {"evaluate": _COMMON | {"distinct", "order"}, "derive": _COMMON, "repair": _COMMON | {"assumes"}}
-_THEN = {"evaluate": ({"level", "message"}, {"when", "cause", "data", "degree", "evidence", "suggest"}),
+_COMMON = {"id", "kind", "target_type", "salience", "certainty", "when", "then", "enabled", "note", "layer", "locked", "params"}
+_FIELDS = {"evaluate": _COMMON | {"distinct", "order", "supersedes", "suppress", "requires_facts"}, "derive": _COMMON, "repair": _COMMON | {"assumes"}}
+_THEN = {"evaluate": ({"level", "message"}, {"when", "cause", "data", "degree", "evidence", "suggest", "covers"}),
          "derive": ({"fact"}, {"when", "value", "evidence", "because"}),
          "repair": ({"title", "rationale", "ops"}, {"when"})}
 
@@ -257,7 +257,7 @@ def validate(spec: Any) -> dict[str, Any]:
     """Check one full record's shape and fill in defaults. Expressions are checked on compiling."""
     if not isinstance(spec, dict) or not isinstance(spec.get("id"), str) or not spec["id"]:
         raise HeuristicError(f"a heuristic needs an id: {spec!r}")
-    s = {"salience": 50, "certainty": 1.0, "enabled": True, "when": [], **spec}
+    s = {"salience": 50, "certainty": 1.0, "enabled": True, "layer": 1, "locked": False, "when": [], **spec}
     bad = lambda why: HeuristicError(f"{s['id']}: {why}")
     if s.get("kind") not in KINDS:
         raise bad(f"kind must be one of {', '.join(KINDS)}")
@@ -276,6 +276,24 @@ def validate(spec: Any) -> dict[str, Any]:
         raise bad("certainty must be between 0 and 1")
     if not isinstance(s["enabled"], bool):
         raise bad("enabled must be true or false")
+    if not isinstance(s["locked"], bool):
+        raise bad("locked must be true or false")
+    if isinstance(s["layer"], bool) or s["layer"] not in (0, 1, 2):
+        raise bad("layer must be 0 (core), 1 (domain) or 2 (learned)")
+    params = s.get("params", {})
+    if not isinstance(params, dict) or not all(isinstance(k, str) and k.isidentifier() and number(v) for k, v in params.items()):
+        raise bad("params must map names to numbers")
+    for name in ("supersedes", "requires_facts"):
+        if name in s and not (isinstance(s[name], list) and s[name] and all(isinstance(x, str) and x for x in s[name])):
+            raise bad(f"{name} must be a list of names")
+    if "supersedes" in s:
+        s.setdefault("suppress", False)
+        if not isinstance(s["suppress"], bool):
+            raise bad("suppress must be true or false")
+        if "requires_facts" not in s:
+            raise bad("an exception needs requires_facts: the deeper facts that justify it")
+    elif "suppress" in s:
+        raise bad("suppress needs supersedes")
     branches = s.get("then") if isinstance(s.get("then"), list) else [s.get("then")]
     need, may = _THEN[s["kind"]]
     for b in branches:
@@ -285,6 +303,8 @@ def validate(spec: Any) -> dict[str, Any]:
             raise bad("'then' needs either value or evidence")
         if s["kind"] == "evaluate" and "{" not in b["level"] and b["level"] not in LEVELS:
             raise bad(f"level must be one of {', '.join(LEVELS)}")
+        if "covers" in b and "supersedes" not in s:
+            raise bad("covers needs supersedes")
         for op in b.get("ops", []):
             if not isinstance(op, dict) or op.get("op") not in OP_KINDS or \
                     set(op) - {"op", "id", "type", "dst", "values", "for", "in", "if"} or ("for" in op) != ("in" in op):
@@ -308,7 +328,13 @@ def render(spec: dict[str, Any]) -> str:
         return "none of (" + " and ".join(map(step, s["none"])) + ")"
 
     lines = [f"{spec['id']}  {spec['kind']} {spec['target_type']}  salience {spec['salience']}  "
-             f"certainty {spec['certainty']}" + ("" if spec["enabled"] else "  DISABLED")]
+             f"certainty {spec['certainty']}  layer {spec['layer']}" + ("  LOCKED" if spec["locked"] else "") + ("" if spec["enabled"] else "  DISABLED")]
+    if "requires_facts" in spec:
+        lines.append(f"    given {', '.join(spec['requires_facts'])}")
+    if "supersedes" in spec:
+        lines.append(f"    {'hides' if spec['suppress'] else 'replaces'} {', '.join(spec['supersedes'])}")
+    if spec.get("params"):
+        lines.append("    params " + ", ".join(f"{k} = {v}" for k, v in spec["params"].items()))
     lines += [f"    {'if' if i == 0 else 'and'} {step(s)}" for i, s in enumerate(spec["when"])]
     for b in spec["then"] if isinstance(spec["then"], list) else [spec["then"]]:
         tests = " and ".join(step(s) for s in b.get("when", []))

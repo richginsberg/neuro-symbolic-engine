@@ -11,16 +11,21 @@ and the Reader refuses to look the other way, so there is always exactly one fix
 """
 from __future__ import annotations
 
+import copy
 import datetime as dt
+import hashlib
 import json
 import math
-from dataclasses import dataclass, field
+import re
+from dataclasses import dataclass, field, replace
+from enum import IntEnum
+from functools import cached_property
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator
 
 from . import expr, hif
 from .hif import LEVELS, HeuristicError
-from .store import Store, natural
+from .store import Store, canonical, natural
 
 RANK = {"Constraint": 0, "Resource": 0, "Assumption": 0, "Metric": 0, "Dependency": 0,
         "Intent": 0, "Strategy": 0, "Action": 1, "Plan": 2, "Objective": 3}
@@ -48,6 +53,7 @@ class Finding:
     order: str = "L1_RULES"  # reasoning order that produced it
     salience: float = 50
     suggest: str | None = None
+    covers: Callable[[dict], Any] | None = field(default=None, hash=False, compare=False)  # an exception's test for the findings it applies to
 
     def to_dict(self) -> dict[str, Any]:
         return {"rule": self.rule, "subject": self.subject, "level": self.level,
@@ -67,6 +73,7 @@ class Reader:
         self.subject, self.reads = subject, set()
         self.own: list[dict] | None = None       # the subject's findings, once they are known
         self.own_facts: dict[str, dict] = {}
+        self.early: Iterable[str] = ()           # the subject's facts that may be read before its findings are known
 
     def type_of(self, node: str) -> str | None:
         return self._s.g.nodes[node]["type"] if node in self._s.g else None  # never changes
@@ -127,8 +134,8 @@ class Reader:
     def fact(self, node: str, name: str, default: Any = None) -> Any:
         """A graded result such as fact(A3, 'doubt')."""
         if node == self.subject:
-            if self.own is None:
-                raise HeuristicError(f"an evaluate heuristic cannot read facts of its own node {node}")
+            if self.own is None and name not in self.early:
+                raise HeuristicError(f"{name!r} cannot be read here: an evaluate heuristic sees facts of its own node {node} only if requires_facts names them")
             facts = self.own_facts
         else:
             self._check_stratum(node)
@@ -472,13 +479,14 @@ class Rule:
     salience: float = 50
     enabled: bool = True
     spec: dict[str, Any] = field(default_factory=dict, hash=False)
+    early: bool = False  # a derive that runs before the findings, because some heuristic requires its fact
 
 
 def compile_rule(spec: dict[str, Any]) -> Rule:
     """Turn one heuristic record into a runnable rule, or raise HeuristicError saying what is wrong."""
     s = hif.validate(spec)
     try:
-        scope = {"self"}
+        scope = {"self"} | ({"params"} if s.get("params") else set())
         steps = hif.compile_steps(s["when"], scope, FUNCS)
         distinct = hif.compile_expr(s["distinct"], scope, FUNCS) if "distinct" in s else None
         branches = []
@@ -491,8 +499,10 @@ def compile_rule(spec: dict[str, Any]) -> Rule:
 
     def fn(r: Reader, n: str, new: Callable[..., str] | None = None) -> Iterator[Any]:
         try:
+            if not all(_holds(r.fact(n, name)) for name in s.get("requires_facts", ())):
+                return
             seen = set()
-            for env in hif.solve(steps, {"self": n, "$r": r, "$new": new}):
+            for env in hif.solve(steps, {"self": n, "$r": r, "$new": new, "params": s.get("params")}):
                 if distinct:
                     key = distinct(env)
                     if key in seen:
@@ -508,6 +518,11 @@ def compile_rule(spec: dict[str, Any]) -> Rule:
     return Rule(s["id"], s["target_type"], hif.render(s), fn, s["kind"], s["salience"], s["enabled"], s)
 
 
+def _holds(value: Any) -> bool:
+    """Is a required fact true? A graded one is when the evidence for it outweighs the evidence against."""
+    return value > 0 if isinstance(value, (int, float)) else bool(value)
+
+
 def _emit_finding(s: dict, b: dict, scope: set[str]) -> Callable:
     level, message, data = (hif.compile_template(b.get(k, d), scope, FUNCS)
                             for k, d in (("level", ""), ("message", ""), ("data", {})))
@@ -517,6 +532,7 @@ def _emit_finding(s: dict, b: dict, scope: set[str]) -> Callable:
     degree = hif.compile_expr(b.get("degree", "1"), scope, FUNCS)
     evidence = hif.compile_expr(b["evidence"], scope, FUNCS) if "evidence" in b else None
     suggest = hif.compile_template(b.get("suggest"), scope, FUNCS)
+    covers = hif.compile_expr(b["covers"], scope | {"f"}, FUNCS) if "covers" in b else None
 
     def emit(env, n):
         why, text, kind = trace(env), str(message(env)), level(env)
@@ -528,7 +544,8 @@ def _emit_finding(s: dict, b: dict, scope: set[str]) -> Callable:
         steps = why["trace"] if isinstance(why, dict) else why or []
         return Finding(s["id"], n, kind, text, ((s["id"], n, text), *map(tuple, steps)), data(env),
                        round(min(1.0, max(0.0, s["certainty"] * sure)), 6),
-                       round(min(1.0, max(0.0, degree(env))), 6), s["order"], s["salience"], suggest(env))
+                       round(min(1.0, max(0.0, degree(env))), 6), s["order"], s["salience"], suggest(env),
+                       (lambda f: covers({**env, "f": f})) if covers else None)
     return emit
 
 
@@ -567,15 +584,59 @@ _EMIT = {"evaluate": _emit_finding, "derive": _emit_fact, "repair": _emit_repair
 
 
 def evaluate(r: Reader, node: str, node_type: str, rules: dict[str, Rule] | None = None
-             ) -> tuple[list[dict], dict[str, dict]]:
-    """(findings, facts) for one node, in a stable order. Retired nodes and candidates have neither."""
+             ) -> tuple[list[dict], dict[str, dict], list[dict]]:
+    """(findings, facts, suppressed findings) for one node, in a stable order. Retired nodes and candidates have none."""
     if not r.alive(node):
-        return [], {}
+        return [], {}, []
     mine = [x for x in (RULES if rules is None else rules).values() if x.node_type == node_type and x.enabled]
-    found = [f for x in mine if x.kind == "evaluate" for f in x.fn(r, node)]
-    r.own = findings = [f.to_dict() for f in sorted(found, key=lambda f: (f.rule, f.message))]
+    derives = sorted((x for x in mine if x.kind == "derive"), key=lambda x: (-x.salience, x.id))
     facts = r.own_facts
-    for x in sorted((x for x in mine if x.kind == "derive"), key=lambda x: (-x.salience, x.id)):
+    r.early = {b["fact"] for x in derives if x.early for b in _branches(x.spec)}
+    _derive(r, node, [x for x in derives if x.early], facts)
+    found = []
+    for x in mine:
+        if x.kind == "evaluate":
+            r.early = x.spec.get("requires_facts", ())
+            found += x.fn(r, node)
+    found, suppressed = _except(sorted(found, key=_by_rule), {x.id: x.spec for x in mine if "supersedes" in x.spec}, facts)
+    r.own = findings = [f.to_dict() for f in found]
+    _derive(r, node, [x for x in derives if not x.early], facts)
+    return findings, facts, suppressed
+
+
+def _by_rule(f: Finding) -> tuple[str, str]:
+    return f.rule, f.message
+
+
+def _branches(spec: dict) -> list[dict]:
+    return spec["then"] if isinstance(spec["then"], list) else [spec["then"]]
+
+
+def _except(found: list[Finding], exceptions: dict[str, dict], facts: dict[str, dict]) -> tuple[list[Finding], list[dict]]:
+    """Let exceptions hide or replace the findings they cover, highest salience first. An exception that covers nothing says nothing.
+    One without `covers` applies only where the other heuristic found a single thing: it could not say which of several it means."""
+    if not any(f.rule in exceptions for f in found):
+        return found, []
+    live, suppressed = [f for f in found if f.rule not in exceptions], []
+    for e in sorted((f for f in found if f.rule in exceptions), key=lambda f: (-f.salience, *_by_rule(f))):
+        s, hit = exceptions[e.rule], []
+        for rule in dict.fromkeys(s["supersedes"]):
+            same = [f for f in live if f.rule == rule]
+            hit += [f for f in same if e.covers(f.to_dict())] if e.covers else same if len(same) == 1 else []
+        if not hit:
+            continue
+        live = [f for f in live if not any(f is h for h in hit)]
+        basis = [(i["rule"], e.subject, f"{name}: {i['because'] or i['value']}") for name in s["requires_facts"] for i in facts[name]["from"]]
+        if s["suppress"]:
+            suppressed += [{**h.to_dict(), "by": e.rule, "why": e.message, "basis": [list(b) for b in basis]} for h in hit]
+        else:
+            old = [step for h in hit for step in ((h.rule, e.subject, f"instead of: {h.message}"), *h.trace[1:])]
+            live.append(replace(e, trace=(*e.trace, *basis, *old)))
+    return sorted(live, key=_by_rule), sorted(suppressed, key=lambda f: (f["rule"], f["message"]))
+
+
+def _derive(r: Reader, node: str, rules: list[Rule], facts: dict[str, dict]) -> None:
+    for x in rules:
         for name, graded, value, because in list(x.fn(r, node)):
             old = facts.get(name)
             note = {"rule": x.id, "value": value, "because": because}
@@ -585,7 +646,6 @@ def evaluate(r: Reader, node: str, node_type: str, rules: dict[str, Rule] | None
                 notes = old["from"] + [note]
                 facts[name] = {"value": combine(i["value"] for i in notes), "from": notes, "graded": True}
             # Otherwise the producer with the highest salience has already won.
-    return findings, facts
 
 
 # ---- rule sets ----------------------------------------------------------------------------------------------
@@ -606,16 +666,147 @@ def read_heuristics(source: str | Path | dict | list) -> dict[str, Any]:
     return {"heuristics": source.get("heuristics", []), "utility": source.get("utility", {})}
 
 
-def overlay(rules: dict[str, Rule], records: list[dict[str, Any]]) -> dict[str, Rule]:
-    """A new rule set: a known id is patched field by field, a new id is added."""
+class RuleLayer(IntEnum):
+    """Where a heuristic comes from. Nothing to do with the reasoning orders L0 to L5."""
+    CORE = 0     # what must always hold: nothing may change, disable or supersede it
+    DOMAIN = 1   # how this kind of plan is judged
+    LEARNED = 2  # one workspace's own additions and changes
+
+
+INTERPRETER = 1  # raise it when a primitive or the interpreter gives another answer for the same heuristics: it is part of every pack hash
+_TUNING = {"id", "enabled", "salience", "certainty", "params", "note", "layer"}  # patching anything else rewrites the heuristic
+
+
+def overlay(rules: dict[str, Rule], records: list[dict[str, Any]], layer: RuleLayer = RuleLayer.LEARNED) -> dict[str, Rule]:
+    """A new rule set: a known id is patched field by field, a new id is added. A heuristic that a higher layer rewrites, rather than
+    tunes, belongs to that layer from then on."""
     out = dict(rules)
     for rec in records:
         if not isinstance(rec, dict) or not isinstance(rec.get("id"), str):
             raise HeuristicError(f"a heuristic needs an id: {rec!r}")
-        out[rec["id"]] = compile_rule({**(out[rec["id"]].spec if rec["id"] in out else {}), **rec})
+        name, old = rec["id"], out.get(rec["id"])
+        if rec.get("layer", layer) != layer:
+            raise HeuristicError(f"{name}: a heuristic loaded here belongs to layer {int(layer)}, not {rec['layer']!r}")
+        if layer == RuleLayer.LEARNED and "locked" in rec:
+            raise HeuristicError(f"{name}: only a core or domain heuristic can be locked")
+        if old is None:
+            out[name] = compile_rule({**rec, "layer": int(layer)})
+            continue
+        was = old.spec
+        if was["layer"] < layer and is_fixed(old):
+            raise HeuristicError(f"{name} is {'a core' if was['layer'] == 0 else 'a locked'} heuristic and cannot be changed or switched off")
+        spec = {**was, **rec, "layer": was["layer"] if set(rec) <= _TUNING else int(layer)}
+        if isinstance(rec.get("params"), dict):
+            if unknown := sorted(set(rec["params"]) - set(was.get("params", {}))) if set(rec) <= _TUNING else []:
+                raise HeuristicError(f"{name} has no parameter {', '.join(unknown)}")
+            spec["params"] = {**was.get("params", {}), **rec["params"]}
+        out[name] = compile_rule(spec)
     return out
 
 
-_DEFAULT = read_heuristics(data_file("heuristics.json"))
-RULES: dict[str, Rule] = overlay({}, _DEFAULT["heuristics"])
-UTILITY: dict[str, Any] = _DEFAULT["utility"]
+def is_fixed(rule: Rule) -> bool:
+    return rule.spec["layer"] == RuleLayer.CORE or rule.spec["locked"]
+
+
+_OWN_FINDINGS = re.compile(r"\b(?:findings|state|worst)\(\s*self\s*\)")
+_OWN_FACT = re.compile(r"\bfact\(\s*self\s*,\s*\\?['\"](\w+)")
+
+
+def _link(rules: dict[str, Rule]) -> dict[str, Rule]:
+    """Check what heuristics say about each other, and mark the derives that have to run before the findings."""
+    makers: dict[tuple[str, str], list[Rule]] = {}
+    for x in rules.values():
+        if x.kind == "derive":
+            for fact in dict.fromkeys(b["fact"] for b in _branches(x.spec)):
+                makers.setdefault((x.node_type, fact), []).append(x)
+    todo = []
+    for x in rules.values():
+        needs = x.spec.get("requires_facts", ()) if x.enabled else ()
+        for name in needs:
+            made = makers.get((x.node_type, name), [])
+            if not made:
+                raise HeuristicError(f"{x.id} requires the fact {name!r}, which no heuristic derives for {x.node_type}")
+            if "supersedes" in x.spec and (own := [m.id for m in made if m.spec["layer"] == RuleLayer.LEARNED]):
+                raise HeuristicError(f"{x.id} is an exception, so {name!r} must come from core or domain heuristics alone, not from {', '.join(own)}")
+            todo.append((x.node_type, name, x.id))
+        for target in x.spec.get("supersedes", ()) if x.enabled else ():
+            t = rules.get(target)
+            if t is None or t.kind != "evaluate" or t.node_type != x.node_type:
+                raise HeuristicError(f"{x.id} supersedes {target}, which is not an evaluate heuristic for {x.node_type}")
+            if is_fixed(t):
+                raise HeuristicError(f"{x.id} may not supersede {target}, which is {'a core' if t.spec['layer'] == 0 else 'a locked'} heuristic")
+            if "supersedes" in t.spec:
+                raise HeuristicError(f"{x.id} supersedes {target}, itself an exception; supersede the original heuristic with a higher salience instead")
+            if x.salience <= t.salience:
+                raise HeuristicError(f"{x.id} needs a salience above the {t.salience} of {target}, which it supersedes")
+    early: set[str] = set()
+    seen = set()
+    while todo:
+        node_type, name, why = todo.pop()
+        if (node_type, name) in seen:
+            continue
+        seen.add((node_type, name))
+        for m in makers.get((node_type, name), []):
+            text = json.dumps([m.spec["when"], m.spec["then"]])
+            if _OWN_FINDINGS.search(text):
+                raise HeuristicError(f"{why} needs the fact {name!r} before the findings are known, but {m.id} derives it from findings")
+            early.add(m.id)
+            todo += [(node_type, other, why) for other in [*(b["fact"] for b in _branches(m.spec)), *_OWN_FACT.findall(text)]]
+    return {k: replace(x, early=True) if k in early else x for k, x in rules.items()} if early else rules
+
+
+class RuleStack:
+    """Core, domain and learned heuristics laid over each other, with the hash that names the result."""
+
+    def __init__(self, core: list[dict], domain: list[dict], utility: dict[str, Any], learned: Iterable[dict] = (),
+                 learned_utility: dict[str, Any] | None = None, _base: dict[str, Rule] | None = None):
+        self.core, self.domain, self.utility = core, domain, utility
+        self.learned, self.learned_utility = copy.deepcopy(list(learned)), copy.deepcopy(learned_utility or {})
+        self.base = _link(overlay(overlay({}, core, RuleLayer.CORE), domain, RuleLayer.DOMAIN)) if _base is None else _base
+        self.rules = _link(overlay({k: replace(x, early=False) for k, x in self.base.items()}, self.learned)) if self.learned else self.base
+
+    @classmethod
+    def of(cls, source: Any) -> "RuleStack":
+        """From a file or document: records with layer 0 are the core, the others the domain."""
+        doc = read_heuristics(source)
+        core = [r for r in doc["heuristics"] if isinstance(r, dict) and r.get("layer") == 0]
+        return cls(core, [r for r in doc["heuristics"] if not any(r is c for c in core)], doc["utility"])
+
+    def learn(self, records: Iterable[dict], utility: dict[str, Any] | None = None) -> "RuleStack":
+        """The same core and domain with these learned records in place of the present ones."""
+        return RuleStack(self.core, self.domain, self.utility, records, utility, self.base)
+
+    @cached_property
+    def pack_hash(self) -> str:
+        """SHA-256 over what the heuristics do: not over their notes, nor the order they were loaded in."""
+        weights = {**self.utility, **self.learned_utility}
+        weights["unresolved"] = {**self.utility.get("unresolved", {}), **self.learned_utility.get("unresolved", {})}
+        specs = portable([{k: v for k, v in self.rules[i].spec.items() if k != "note"} for i in sorted(self.rules)])
+        return hashlib.sha256(canonical(_plain({"interpreter": INTERPRETER, "rules": specs, "utility": weights})).encode()).hexdigest()
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"core": portable(self.core), "domain": portable(self.domain), "utility": self.utility, "learned": portable(self.learned), "learned_utility": self.learned_utility}
+
+
+def portable(v: Any) -> Any:
+    """The same records with each `let` of several names as several steps. Later names may use earlier ones, and stored JSON has its keys sorted."""
+    if isinstance(v, dict):
+        return {k: portable(x) for k, x in v.items()}
+    if isinstance(v, (list, tuple)):
+        return [portable(y) for x in v for y in
+                ([{"let": {k: t}} for k, t in x["let"].items()] if isinstance(x, dict) and set(x) == {"let"} and isinstance(x["let"], dict) else [x])]
+    return v
+
+
+def _plain(v: Any) -> Any:
+    """1.0 and 1 are the same number, so they must hash alike."""
+    if isinstance(v, dict):
+        return {k: _plain(x) for k, x in v.items()}
+    if isinstance(v, (list, tuple)):
+        return [_plain(x) for x in v]
+    return int(v) if isinstance(v, float) and v.is_integer() else v
+
+
+DEFAULT_STACK = RuleStack.of(data_file("heuristics.json"))
+RULES: dict[str, Rule] = DEFAULT_STACK.rules
+UTILITY: dict[str, Any] = DEFAULT_STACK.utility

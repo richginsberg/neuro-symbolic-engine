@@ -7,7 +7,7 @@
   "risk_moved": 25, "budget_used": 10, "edit": 1, "assumption": 3
  },
  "heuristics": [
-  {"id": "C-VIOLATED", "kind": "evaluate", "target_type": "Constraint", "order": "L0_BOOLEAN", "salience": 90,
+  {"id": "C-VIOLATED", "layer": 0, "kind": "evaluate", "target_type": "Constraint", "order": "L0_BOOLEAN", "salience": 90,
    "when": [{"let": {"text": "get(self, 'expression')", "s": "subject_of(text)"}},
             "not s.fixed or alive(s.ref)",
             {"let": {"why": "unmet(text)"}}, "why != None",
@@ -17,7 +17,7 @@
             "data": {"over": "{overrun(text)}", "excess": "{past}"},
             "degree": "saturate(past) if hard else ramp(past, -0.05, 0.25)",
             "suggest": "relax constraint {self}{', or cut spend on ' + join(overrun(text)) if overrun(text) else ''}"}},
-  {"id": "C-CONFLICT", "kind": "evaluate", "target_type": "Constraint", "salience": 80,
+  {"id": "C-CONFLICT", "layer": 0, "kind": "evaluate", "target_type": "Constraint", "salience": 80,
    "when": [{"let": {"mine": "get(self, 'expression')"}}, "bound(mine) != None",
             {"each": "other", "in": "nodes('Constraint')"},
             "other != self and conflicts(mine, get(other, 'expression'))"],
@@ -28,7 +28,7 @@
    "when": ["get(self, 'severity') == 'soft'", {"let": {"s": "ramp(excess(get(self, 'expression')), -0.05, 0.25)"}}, "s > 0"],
    "then": {"fact": "strain", "value": "s", "because": "{get(self, 'expression')} is close to or past its limit"}},
 
-  {"id": "R-OVERALLOCATED", "kind": "evaluate", "target_type": "Resource", "order": "L0_BOOLEAN", "salience": 90,
+  {"id": "R-OVERALLOCATED", "layer": 0, "kind": "evaluate", "target_type": "Resource", "order": "L0_BOOLEAN", "salience": 90,
    "when": [{"let": {"cap": "get(self, 'capacity')", "concurrent": "get(self, 'type') != 'budget'", "d": "demand(self, concurrent)"}},
             "d.load > cap + EPS", {"let": {"over": "overflow(self, cap, concurrent)"}}],
    "then": {"level": "violated",

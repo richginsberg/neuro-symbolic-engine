@@ -4,6 +4,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import time
+import warnings
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Callable, Iterable
@@ -15,7 +16,7 @@ from .impact import Engine, ImpactReport, build_findings, problem_keys, rank_ris
 from .judge import claims_of, strain_of
 from .router import Order, RepairReport, Router, classify, subgraph_bits, telemetry
 from .review import adopt, dismiss, open_sentences, reopen, unadopt
-from .rules import RULES, Reader, overlay, read_heuristics
+from .rules import DEFAULT_STACK, Reader, RuleStack, is_fixed, portable, read_heuristics
 from .search import check_weights
 from .storage import ConflictError, SQLiteStorage, Storage
 from .store import Change, Op, Store, StoreError, natural
@@ -36,24 +37,29 @@ def _now() -> str:
 class HPU:
     """mode='incremental' re-evaluates only affected nodes; mode='full' is the baseline.
 
-    `heuristics` lays extra or patched instructions over the default set. `max_order` is the most
+    `heuristics` lays extra or patched instructions over the default set (layer 2); `rules` replaces that set (layers 0 and 1). `max_order` is the most
     expensive reasoning allowed; the default stops short of any model. `actor` is who to name in the log:
     set it to the signed-in user. `clients` maps an Order to its model; the environment is never consulted."""
 
     def __init__(self, store: Store | None = None, mode: str = "incremental",
-                 heuristics: Any = None, max_order: Order | str = Order.L3_SEARCH, actor: str | None = None, clients: Any = None):
+                 heuristics: Any = None, max_order: Order | str = Order.L3_SEARCH, actor: str | None = None, clients: Any = None, rules: RuleStack | None = None):
         if mode not in ("incremental", "full"):
             raise ValueError(f"unknown mode {mode!r}")
         self.store = store or Store()
         custom = read_heuristics(heuristics or [])
         self.custom: list[dict[str, Any]] = custom["heuristics"]  # records laid over the defaults
         self.custom_utility: dict[str, Any] = custom["utility"]
-        self.utility = check_weights(self.custom_utility)
+        self.stack = rules or DEFAULT_STACK
+        if self.custom or self.custom_utility:
+            self.stack = self.stack.learn(self.custom, self.custom_utility)
+        self.custom, self.custom_utility = self.stack.learned, self.stack.learned_utility
+        self.utility = check_weights(self.custom_utility, self.stack.utility)
         self.max_order = Order.parse(max_order)
-        self.engine = Engine(self.store, overlay(RULES, self.custom) if self.custom else RULES)
+        self.engine = Engine(self.store, self.stack.rules)
         self.mode = mode
         self.actor, self.clients = actor, clients or {}
         self.storage: Storage | None = None
+        self.pinned: str | None = None  # the pack hash the plan was last saved with
         self.proposals: list[Proposal] = []
         self._proposals_head = -1
         self.ingestion: dict[str, Any] | None = None  # what ingest kept, dropped and why, if the plan came from prose
@@ -63,23 +69,36 @@ class HPU:
     # ---- load and save --------------------------------------------------------------------
     @classmethod
     def load(cls, path: str | Path | Storage, mode: str = "incremental", quarantine: bool = False,
-             **options) -> "HPU":
+             strict_replay: bool = False, **options) -> "HPU":
         """Load .json, .yaml/.yml, an HPU SQLite database (any other suffix), or a plan in any other Storage. Options are those of
-        the constructor; a database brings the heuristics saved with it unless others are given."""
+        the constructor; a database brings the heuristics saved with it unless others are given.
+
+        A plan is judged by the core and domain heuristics of the engine that loads it. `strict_replay` judges it by exactly those it was
+        saved with instead, and refuses if they are not there; `upgrade_rules` then moves it to the engine's own."""
         store, storage = Store(), path
         if isinstance(path, (str, Path)):
             path = Path(path)
             if not path.exists():
                 raise StoreError(f"{path} does not exist")
             if path.suffix in (".json", ".yaml", ".yml"):
+                if strict_replay:
+                    raise StoreError("a plan document does not hold its heuristics; replay needs the database")
                 return cls.from_document(_read(path), mode, quarantine, **options)
             storage = SQLiteStorage(path)
         saved = storage.read()
         if saved is None:
             raise StoreError(f"{storage} holds no plan")
         kv = store.restore(saved)
-        hpu = cls(store, mode, **{"heuristics": kv.get("heuristics"), **options})
-        hpu.storage = storage
+        pinned = (kv.get("rule_stack") or {}).get("pack_hash")
+        if strict_replay:
+            if options.keys() & {"heuristics", "rules"}:
+                raise StoreError("a strict replay uses the heuristics saved with the plan; do not give others")
+            hpu = cls(store, mode, rules=_pinned_stack(kv, pinned), **options)
+        else:
+            if "heuristics" not in options:
+                options["heuristics"] = _still_allowed(kv.get("heuristics"), options.get("rules") or DEFAULT_STACK)
+            hpu = cls(store, mode, **options)
+        hpu.storage, hpu.pinned = storage, pinned
         saved = kv.get("proposals") or {"head": -1, "items": []}
         hpu.proposals = [Proposal(**p) for p in saved["items"]]
         hpu._proposals_head = saved["head"]
@@ -110,19 +129,27 @@ class HPU:
             storage = SQLiteStorage(path)
         if isinstance(path, Path) and path.suffix == ".json":
             doc = self.store.to_document()
+            doc["meta"]["pack_hash"] = self.pack_hash
             if self.ingestion and source:
                 doc["ingestion"] = self.ingestion
             path.write_text(json.dumps(doc, indent=1, ensure_ascii=False) + "\n")
             return sorted(self.store.hashes)
         extra = {"proposals": {"head": self._proposals_head, "items": [asdict(p) for p in self.proposals]},
-                 "heuristics": {"heuristics": self.custom, "utility": self.custom_utility}}
+                 "heuristics": {"heuristics": portable(self.custom), "utility": self.custom_utility}}
+        if storage != self.storage or self.pinned != self.pack_hash:  # each set is kept under its own hash, so that an older one can still be replayed
+            extra |= {"rule_stack": {"pack_hash": self.pack_hash}, f"rules:{self.pack_hash}": self.stack.to_dict()}
         if self.ingestion:
             extra["ingestion"] = self.ingestion
         batch = self.store.batch(extra, new=storage != self.storage)
         storage.write(batch)
         self.store.saved()
-        self.storage = storage
+        self.storage, self.pinned = storage, self.pack_hash
         return sorted(batch.chunks)
+
+    @property
+    def pack_hash(self) -> str:
+        """Names the exact heuristics and weights this plan is judged by. Every log entry carries it."""
+        return self.stack.pack_hash
 
     @property
     def head(self) -> int:
@@ -203,7 +230,7 @@ class HPU:
         self.ingestion = decide(self.ingestion, chosen, self.actor, note)
         empty = {"nodes": {}, "edges": {}, "meta": {}}
         return self.store.append_log("review", f"{what} {', '.join(map(str, chosen))}" + (f": {note}" if note else ""), [],
-                                     {"before": empty, "after": empty}, [], _now(), actor=self.actor)
+                                     {"before": empty, "after": empty}, [], _now(), actor=self.actor, pack_hash=self.pack_hash)
 
     # ---- execution ------------------------------------------------------------------------------
     def apply(self, change: Change, kind: str = "edit") -> ImpactReport:
@@ -234,7 +261,7 @@ class HPU:
             store.last_rewritten = rewritten
         elapsed = (time.perf_counter() - started) * 1000
         entry = store.append_log(kind, change.summary, change.ops, delta, rewritten,
-                                 _now(), reverts, self.actor)
+                                 _now(), reverts, self.actor, self.pack_hash)
         was, now = problem_levels(result["before"]), problem_levels(after)
         locality = {"mode": self.mode, "chunks_rewritten": len(rewritten),
                     "chunks_total": len(store.hashes), "chunk_ids": rewritten,
@@ -256,7 +283,7 @@ class HPU:
         return ImpactReport(change_id, change.summary, [str(o) for o in change.ops], change.notes,
                             findings, new, resolved, names, suggest(findings), locality or {},
                             rank_risks(self.store, self.engine.facts) if self.max_order >= Order.L2_GRADED else [],
-                            telemetry_ or {})
+                            telemetry_ or {}, [f for n in sorted(self.engine.suppressed, key=natural) for f in self.engine.suppressed[n]])
 
     def status(self) -> ImpactReport:
         """Everything flagged right now, without making a change."""
@@ -445,23 +472,28 @@ class HPU:
         """Lay heuristics (file, document, list or one record) over the current set and re-evaluate.
         A known id is patched, a new id is added. If anything fails, the old set stays."""
         doc = read_heuristics(source)
-        return self._install(self.custom + doc["heuristics"], check_merge(self.custom_utility, doc["utility"]),
+        return self._install(self.stack.learn(self.custom + doc["heuristics"], check_merge(self.custom_utility, doc["utility"], self.stack.utility)),
                              "heuristics: " + (", ".join(str(r.get("id")) for r in doc["heuristics"] if isinstance(r, dict)) or "utility"))
 
     def reset_heuristics(self) -> ImpactReport:
-        return self._install([], {}, "heuristics: back to the defaults")
+        return self._install(self.stack.learn([]), "heuristics: back to the defaults")
 
-    def _install(self, records: list[dict], weights: dict, summary: str) -> ImpactReport:
+    def upgrade_rules(self, rules: RuleStack | None = None) -> ImpactReport:
+        """Judge the plan by the engine's own core and domain heuristics from now on, or by `rules`. What the workspace learned stays."""
+        new = (rules or DEFAULT_STACK).learn(self.custom, self.custom_utility)
+        return self._install(new, f"heuristics: moved from {self.pack_hash[:12]} to {new.pack_hash[:12]}")
+
+    def _install(self, stack: RuleStack, summary: str) -> ImpactReport:
         started, old = time.perf_counter(), self.engine.rules
-        utility, rules = check_weights(weights), overlay(RULES, records) if records else RULES
-        self.engine.rules = rules
+        utility = check_weights(stack.learned_utility, stack.utility)
+        self.engine.rules = stack.rules
         try:
             result = self.engine.run(full=True)
         except Exception:
             self.engine.rules = old
             self.engine.run(full=True)
             raise
-        self.custom, self.custom_utility, self.utility = detach(records), detach(weights), utility
+        self.stack, self.custom, self.custom_utility, self.utility = stack, stack.learned, stack.learned_utility, utility
         empty = {"nodes": {}, "edges": {}, "meta": {}}
         return self._finish(Change(summary, []), {"before": empty, "after": empty, "keys": set(), "chunks": set(self.store.members)},
                             "heuristics", started, None, result)
@@ -504,10 +536,30 @@ class HPU:
         return maintained == (self.store.derived, self.engine.facts)
 
 
-def check_merge(old: dict[str, Any], new: dict[str, Any]) -> dict[str, Any]:
-    """Custom utility weights with newer ones laid over them."""
-    check_weights(new)
-    return {**old, **new, **({"unresolved": {**old.get("unresolved", {}), **new["unresolved"]}} if "unresolved" in new else {})}
+def check_merge(old: dict[str, Any], new: dict[str, Any], base: dict[str, Any] | None = None) -> dict[str, Any]:
+    check_weights(new, base)
+    return {**old, **new, **({"unresolved": {**old.get("unresolved", {}), **new.get("unresolved", {})}}
+                             if "unresolved" in old or "unresolved" in new else {})}
+
+
+def _still_allowed(saved: dict[str, Any] | None, stack: RuleStack) -> dict[str, Any] | None:
+    """A workspace's saved heuristics, without changes to any that have since become core or locked: the plan must still open."""
+    fixed = {k for k, x in stack.base.items() if is_fixed(x)}
+    records = (saved or {}).get("heuristics", [])
+    if gone := sorted({r["id"] for r in records} & fixed):
+        warnings.warn(f"saved changes to {', '.join(gone)} no longer apply: core heuristics cannot be changed", stacklevel=3)
+        return {**saved, "heuristics": [r for r in records if r["id"] not in fixed]}
+    return saved
+
+
+def _pinned_stack(kv: dict[str, Any], pinned: str | None) -> RuleStack:
+    doc = kv.get(f"rules:{pinned}")
+    if doc is None:
+        raise StoreError("this plan was saved without its heuristics, so it cannot be replayed exactly; load and save it once to pin them")
+    stack = RuleStack(doc["core"], doc["domain"], doc["utility"], doc["learned"], doc["learned_utility"])
+    if stack.pack_hash != pinned:
+        raise StoreError(f"the heuristics saved with this plan no longer give {pinned[:12]}: they were altered, or this engine runs them differently")
+    return stack
 
 
 def problem_levels(findings: dict[str, list[dict]]) -> set[str]:

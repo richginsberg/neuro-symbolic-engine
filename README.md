@@ -114,11 +114,11 @@ output goes through the same validation and retention check, and it cannot disca
 
 ## 2. Heuristics are instructions
 
-`data/heuristics.json` holds 54 records: 21 `evaluate` (findings), 15 `derive` (graded facts), 18 `repair` (typed edits).
+`data/heuristics.json` holds 55 records: 21 `evaluate` (findings), 15 `derive` (graded facts), 19 `repair` (typed edits).
 `hpu heuristics [ID]` prints what actually executes:
 
 ```
-A-OVERDUE  evaluate Action  salience 45  certainty 0.9
+A-OVERDUE  evaluate Action  salience 45  certainty 0.9  layer 1
     if today := meta('as_of')
     and today and get(self, 'status') != 'done' and get(self, 'due_date') < today
     then stale: slipped: due {get(self, 'due_date')}, still {get(self, 'status')} on {today}
@@ -130,6 +130,17 @@ A-OVERDUE  evaluate Action  salience 45  certainty 0.9
 - Python keeps the interpreter and about 45 named primitives (`overflow`, `peak`, `unmet`, `ramp`, ...). A heuristic that
   needs a new primitive does need Python.
 - Expressions are parsed to a whitelist, never passed to `eval`. Mistakes are refused and the old set stays.
+
+**Heuristics come in three layers.** Layer 0, the core, is what must always hold: hard limits, contradicting limits and over-allocated resources.
+Nothing can change, disable or supersede it. Layer 1 is how business plans are judged. Layer 2 is whatever a workspace loads on top. These layers have nothing
+to do with the reasoning orders L0 to L5 below.
+
+**A layer 2 heuristic can be an exception to one in layer 1.** It names what it `supersedes`, and in `requires_facts` the deeper facts that justify it, which
+must come from layers 0 and 1. While they hold, the finding is hidden (`"suppress": true`) or replaced, and it comes back by itself when they stop holding. Hidden findings
+are listed in the report with the reason. `covers` says which finding is meant when there can be several on one element.
+
+**Every set has a `pack_hash`**, a SHA-256 over what the heuristics do. It is on each log entry and in exports, and a database keeps the heuristics behind it.
+`HPU.load(db, strict_replay=True)` judges the plan by exactly the set it was saved with; `hpu.upgrade_rules()` moves it to the engine's own. A normal load always uses the engine's own.
 
 ## 3. Graded reasoning
 

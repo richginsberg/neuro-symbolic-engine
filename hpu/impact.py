@@ -25,6 +25,7 @@ class Engine:
         self.store = store
         self.rules = RULES if rules is None else rules
         self.facts: dict[str, dict[str, dict]] = {}
+        self.suppressed: dict[str, list[dict]] = {}  # findings an exception hid, with the reason; rebuilt on load like facts
         self.total_evaluated = self.total_reads = 0  # running totals, for telemetry
         self.readers: dict[tuple, set[str]] = {}
         self.reads: dict[str, set[tuple]] = {}
@@ -52,6 +53,7 @@ class Engine:
             before = {n: f for n, f in derived.items()}
             derived.clear()
             self.facts.clear()
+            self.suppressed.clear()
             self.readers.clear()
             self.reads.clear()
         queue: list[tuple] = []
@@ -79,14 +81,18 @@ class Engine:
             queued.discard(n)
             if n in g:
                 reader = Reader(self.store, derived, self.facts, n)
-                result, facts = evaluate(reader, n, g.nodes[n]["type"], self.rules)
+                result, facts, hidden = evaluate(reader, n, g.nodes[n]["type"], self.rules)
                 self._record(n, reader.reads)
                 fact_reads += len(reader.reads)
                 evaluated.add(n)
                 runs += 1
             else:
-                result, facts = [], {}
+                result, facts, hidden = [], {}, []
                 self._record(n, set())
+            if hidden:
+                self.suppressed[n] = hidden
+            else:
+                self.suppressed.pop(n, None)
             if facts != self.facts.get(n, {}):
                 if facts:
                     self.facts[n] = facts
@@ -132,6 +138,7 @@ class ImpactReport:
     locality: dict[str, Any] = field(default_factory=dict)
     risks: list[dict] = field(default_factory=list)      # graded: objectives, most exposed first
     telemetry: dict[str, Any] = field(default_factory=dict)
+    suppressed: list[dict] = field(default_factory=list)  # what exceptions hid, and why
 
     def _pick(self, *levels: str, types: tuple[str, ...] = ()) -> list[dict]:
         return [f for f in self.findings if f["level"] in levels
@@ -172,7 +179,7 @@ class ImpactReport:
                 "uncovered": self.uncovered, "constraint_violations": self.violations,
                 "conflicts": self.conflicts, "orphaned": self.orphans, "warnings": self.warnings,
                 "new": self.new, "resolved": self.resolved, "suggestions": self.suggestions,
-                "risks": self.risks}
+                "risks": self.risks, **({"suppressed": self.suppressed} if self.suppressed else {})}
 
     def to_dict(self) -> dict[str, Any]:
         return {**self.semantic(), "locality": self.locality, "telemetry": self.telemetry}
@@ -208,6 +215,11 @@ class ImpactReport:
         section("Constraint and capacity violations", self.violations)
         section("Constraint conflicts", self.conflicts)
         section("Warnings", self.warnings)
+        if self.suppressed:
+            lines.append(f"\nHidden by exceptions ({len(self.suppressed)})")
+            for f in self.suppressed:
+                lines.append(f"  {f['subject']} {f['message']} [{f['rule']}]")
+                lines.append(f"        hidden by {f['by']}: {f['why']}")
         if self.resolved:
             lines.append(f"\nResolved: {', '.join(self.resolved)}")
         if not self.findings:
