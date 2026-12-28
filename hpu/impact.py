@@ -9,10 +9,9 @@ import heapq
 from dataclasses import dataclass, field
 from typing import Any, Iterable
 
-from .rules import HARD, RANK, RULES, Reader, Rule, evaluate
+from .interpreter import HARD, Reader, Rule, evaluate
+from .packs.protocol import WORDS
 from .store import Store, natural
-
-COMMITMENTS = ("Action", "Plan")
 
 
 class Engine:
@@ -23,7 +22,7 @@ class Engine:
 
     def __init__(self, store: Store, rules: dict[str, Rule] | None = None):
         self.store = store
-        self.rules = RULES if rules is None else rules
+        self.rules = store.ctx.stack.rules if rules is None else rules
         self.facts: dict[str, dict[str, dict]] = {}
         self.suppressed: dict[str, list[dict]] = {}  # findings an exception hid, with the reason; rebuilt on load like facts
         self.total_evaluated = self.total_reads = 0  # running totals, for telemetry
@@ -47,7 +46,7 @@ class Engine:
         """Re-evaluate the readers of `keys` (or, with full, every node from nothing) until
         no finding changes. Returns the nodes evaluated and the previous findings of those
         whose findings changed."""
-        g, derived = self.store.g, self.store.derived
+        g, derived, ranks = self.store.g, self.store.derived, self.store.ctx.rank
         before: dict[str, list[dict]] = {}
         if full:
             before = {n: f for n, f in derived.items()}
@@ -64,7 +63,7 @@ class Engine:
         def push(n: str) -> None:
             if n not in queued:
                 queued.add(n)
-                rank = RANK[g.nodes[n]["type"]] if n in g else -1
+                rank = ranks[g.nodes[n]["type"]] if n in g else -1
                 heapq.heappush(queue, (rank, natural(n), n))
 
         if full:
@@ -139,6 +138,8 @@ class ImpactReport:
     risks: list[dict] = field(default_factory=list)      # graded: objectives, most exposed first
     telemetry: dict[str, Any] = field(default_factory=dict)
     suppressed: list[dict] = field(default_factory=list)  # what exceptions hid, and why
+    commitments: tuple[str, ...] = ()                    # node types whose invalid and stale findings are listed; all of them if empty
+    words: Any = None                                    # how the domain puts things
 
     def _pick(self, *levels: str, types: tuple[str, ...] = ()) -> list[dict]:
         return [f for f in self.findings if f["level"] in levels
@@ -146,11 +147,11 @@ class ImpactReport:
 
     @property
     def invalid(self) -> list[dict]:
-        return self._pick("invalid", types=COMMITMENTS)
+        return self._pick("invalid", types=self.commitments)
 
     @property
     def stale(self) -> list[dict]:
-        return self._pick("stale", types=COMMITMENTS)
+        return self._pick("stale", types=self.commitments)
 
     @property
     def uncovered(self) -> list[dict]:
@@ -185,6 +186,7 @@ class ImpactReport:
         return {**self.semantic(), "locality": self.locality, "telemetry": self.telemetry}
 
     def to_text(self, max_trace: int = 6) -> str:
+        words = self.words or WORDS
         lines = [f"Impact report {self.change_id}: {self.summary}"]
         lines += [f"  op: {o}" for o in self.ops[:12]]
         if len(self.ops) > 12:
@@ -209,7 +211,7 @@ class ImpactReport:
                     if len(f["trace"]) > max_trace:
                         lines.append(f"        ... {len(f['trace']) - max_trace} more steps in JSON")
 
-        section("Uncovered objectives", self.uncovered)
+        section(words["uncovered"], self.uncovered)
         section("Invalid", self.invalid)
         section("Stale", self.stale)
         section("Constraint and capacity violations", self.violations)
@@ -223,12 +225,12 @@ class ImpactReport:
         if self.resolved:
             lines.append(f"\nResolved: {', '.join(self.resolved)}")
         if not self.findings:
-            lines.append("\nNo problems: every objective is covered and every commitment is valid.")
+            lines.append("\n" + words["healthy"])
         if self.risks and self.findings:
-            lines.append("\nObjectives most at risk (graded)")
+            lines.append("\n" + words["at_risk"])
             for r in self.risks[:5]:
-                cover = f", expected coverage {r['coverage']:.0%}" if r["coverage"] is not None else ""
-                lines.append(f"  {r['id']} risk {r['risk']:.2f}, priority {r['priority']}{cover}: {r['because'][0]}")
+                cover = f", expected coverage {r['coverage']:.0%}" if r.get("coverage") is not None else ""
+                lines.append(f"  {r['id']} risk {r['risk']:.2f}{', priority ' + str(r['priority']) if 'priority' in r else ''}{cover}: {r['because'][0]}")
         if self.suggestions:
             lines.append("\nSuggested next actions")
             lines += [f"  * {s}" for s in self.suggestions]
@@ -260,23 +262,10 @@ def telemetry_text(t: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def rank_risks(store: Store, facts: dict[str, dict]) -> list[dict]:
-    """Objectives with any risk, by exposure (risk weighted by priority), then id."""
-    out = []
-    for o in store.ids("Objective"):
-        f = facts.get(o, {})
-        if "risk" in f:
-            out.append({"id": o, "risk": f["risk"]["value"], "exposure": f["exposure"]["value"] if "exposure" in f else None,
-                        "coverage": f["coverage"]["value"] if "coverage" in f else None,
-                        "priority": store.node(o)["fields"]["priority"],
-                        "because": [i["because"] for i in sorted(f["risk"]["from"], key=lambda i: -i["value"])]})
-    return sorted(out, key=lambda r: (-(r["exposure"] or 0), natural(r["id"])))
-
-
 def build_findings(store: Store, nodes: Iterable[str]) -> list[dict]:
     """Findings with node types attached, ordered by kind then natural id."""
-    order = {"Objective": 0, "Plan": 1, "Action": 2}
+    rank = store.ctx.rank  # what results flow to comes first
     out = []
-    for n in sorted(nodes, key=lambda n: (order.get(store.node(n)["type"], 3), natural(n))):
+    for n in sorted(nodes, key=lambda n: (-rank[store.node(n)["type"]], natural(n))):
         out += [{**f, "type": store.node(n)["type"]} for f in store.derived[n]]
     return out

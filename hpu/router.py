@@ -14,7 +14,7 @@ from .compiler import CompileError
 from .decision import DecisionError
 from .judge import Judge
 from .heuristics import LLMCompiler, LLMError, LLMProposer, Proposal
-from .impact import rank_risks, telemetry_text
+from .impact import telemetry_text
 from .rules import num
 from .search import RepairPlan, Search
 from .store import canonical, natural
@@ -242,6 +242,8 @@ class Router:
 
     def __init__(self, hpu: "HPU", clients: dict[Order, Any] | None = None, decider: Any = None):
         self.hpu, self.clients = hpu, {**dict(hpu.clients), **(clients or {})}
+        if (self.clients or decider is not None) and not hpu.store.ctx.has("strategy-plans"):
+            raise ValueError(f"models can only be asked about strategy-plans, not {' and '.join(hpu.store.ctx.names)}")
         self.judge = Judge(hpu, decider) if decider is not None else None
 
     def client(self, order: Order) -> Any:
@@ -268,7 +270,7 @@ class Router:
         elif node:
             answer = hpu.engine.facts.get(node, {})
         else:
-            answer = rank_risks(hpu.store, hpu.engine.facts)
+            answer = hpu.store.ctx.risks(hpu.store, hpu.engine.facts)
         return {"answer": answer, "telemetry": telemetry(order, [], bits=subgraph_bits(hpu, nodes),
                                                          elapsed_ms=(time.perf_counter() - started) * 1000)}
 

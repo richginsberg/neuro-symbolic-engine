@@ -9,10 +9,8 @@ from __future__ import annotations
 import ast
 import operator
 import re
-from typing import Any, Callable, Iterator
+from typing import Any, Callable, Iterable, Iterator, Mapping
 
-from . import expr
-from .ontology import EDGE_TYPES, NODE_TYPES
 from .store import OP_KINDS
 
 Env = dict[str, Any]           # variable bindings; "$r" is the Reader, "$new" allocates ids
@@ -21,6 +19,14 @@ KINDS = ("evaluate", "derive", "repair")
 LEVELS = ("invalid", "stale", "uncovered", "violated", "violated_soft", "conflict", "warning")
 ORDERS = ("L0_BOOLEAN", "L1_RULES", "L2_GRADED")
 CONSTS = {"EPS": 1e-9}
+
+
+class Vocabulary(dict):
+    """The functions rules of a domain may call, with the types and expressions they may mention."""
+
+    def __init__(self, funcs: Funcs, node_types: Mapping[str, type], edge_types: Mapping[str, tuple], parse: Callable[[Any], Any]):
+        super().__init__(funcs)
+        self.node_types, self.edge_types, self.parse = node_types, edge_types, parse
 
 
 class HeuristicError(ValueError):
@@ -202,15 +208,17 @@ def _step(s: Any, scope: set[str], funcs: Funcs) -> Step:
         return lambda env: (_bind(env, names, v) for v in source(env))
     if keys in ({"edge"}, {"edge", "as"}):
         m = _EDGE.fullmatch(s["edge"])
-        if not m or m[2] not in EDGE_TYPES:
+        if not m or m[2] not in funcs.edge_types:
             raise HeuristicError(f"bad edge pattern {s['edge']!r}; use 'self -depends_on-> ?b'")
         return _edge_step(m[1], m[2], m[3], s.get("as"), scope)
     if keys in ({"expr"}, {"expr", "is"}):
         if "{" not in s["expr"]:
             try:
-                expr.parse(s["expr"])
-            except expr.ExprError as err:
+                funcs.parse(s["expr"])
+            except ValueError as err:
                 raise HeuristicError(str(err)) from None
+        if "unmet" not in funcs:
+            raise HeuristicError("this domain has no primitive 'unmet', which an expr step needs")
         text, want, (check, _) = compile_template(s["expr"], scope, funcs), s.get("is", True), funcs["unmet"]
         return lambda env: iter((env,)) if (check(env["$r"], text(env)) is None) == want else iter(())
     if keys == {"none"}:
@@ -253,7 +261,7 @@ _THEN = {"evaluate": ({"level", "message"}, {"when", "cause", "data", "degree", 
          "repair": ({"title", "rationale", "ops"}, {"when"})}
 
 
-def validate(spec: Any) -> dict[str, Any]:
+def validate(spec: Any, node_types: Iterable[str]) -> dict[str, Any]:
     """Check one full record's shape and fill in defaults. Expressions are checked on compiling."""
     if not isinstance(spec, dict) or not isinstance(spec.get("id"), str) or not spec["id"]:
         raise HeuristicError(f"a heuristic needs an id: {spec!r}")
@@ -267,8 +275,8 @@ def validate(spec: Any) -> dict[str, Any]:
             raise bad(f"order must be one of {', '.join(ORDERS)}")
     if unknown := sorted(set(s) - _FIELDS[s["kind"]]):
         raise bad(f"unknown field {', '.join(unknown)}")
-    if s.get("target_type") not in NODE_TYPES:
-        raise bad(f"target_type must be one of {', '.join(NODE_TYPES)}")
+    if s.get("target_type") not in node_types:
+        raise bad(f"target_type must be one of {', '.join(node_types)}")
     number = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)
     if not number(s["salience"]) or not 0 <= s["salience"] <= 100:
         raise bad("salience must be between 0 and 100")

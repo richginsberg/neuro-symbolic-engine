@@ -3,8 +3,8 @@
 ## Framing
 | Principle | Where it lives |
 |---|---|
-| **Knowledge is data** | typed graph: `ontology.py`, `store.py` |
-| **Heuristics are instructions** | `data/heuristics.json`, executed by one interpreter: `hif.py`, `rules.py` |
+| **Knowledge is data** | typed graph: `schema.py`, `store.py`, and the types of a domain pack |
+| **Heuristics are instructions** | records of a domain pack, executed by one interpreter: `hif.py`, `interpreter.py` |
 | **Reasoning applies heuristics to knowledge** | `impact.py` (chaining), `search.py` (options), `router.py` (how much reasoning) |
 | **Compression is lossy by design** | `ingest.py`: prose becomes a graph plus a log of what was thrown away |
 
@@ -44,6 +44,17 @@ The LLM is one end of a spectrum, not the default. Each request goes to the lowe
 
 A file loaded later is an overlay: a record with a known id patches it (`{"id": "A-OVERDUE", "enabled": false}`),
 a new id adds one.
+
+## Domain packs
+A `DomainPack` (`hpu/packs/protocol.py`) is declared by one party; `build` checks one or more of them and merges them into an immutable `DomainContext`, which the store carries
+and everything else reads from. Nothing about a domain is in a module global, except in `rules.py`, `ontology.py` and `expr.py`, which are shorthand for the built-in pack.
+
+- **Required:** node types, edge types, id prefixes, and a `rank` per node type. Results flow from lower to higher rank, and within a rank only along the pack's `chain`, an edge type the
+  store keeps free of loops. That is all the fixpoint needs to stay unique.
+- **Optional:** rules, primitives, constraint terms, checks beyond single fields, chunk placement, a repair evaluator, `ingest_adapter` and `outcome_evaluator`. A missing one has a plain default or says it is missing.
+- **Together:** names of types, edges, prefixes, terms, primitives and rules must be unique across packs and the core. The first pack decides what repairs cost.
+- **Primitives** are pure functions that see the plan through the `Reader` only. That is a rule for authors: Python cannot enforce it.
+- **Version:** part of the `pack_hash`, to be raised when a type or primitive changes an answer. `strategy-plans` 1 is left out, so that older plans keep their hash.
 
 ## Rule layers and exceptions
 `RuleStack` lays core (0), domain (1) and learned (2) records over each other. A patch that only tunes a record (`enabled`, `salience`, `certainty`, `params`, `note`) leaves it in

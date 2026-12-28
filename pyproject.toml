@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "hpu"
 version = "0.1.0"
-description = "Heuristic Processing Unit: compressed, structured reasoning over business plans"
+description = "Heuristic Processing Unit: compressed, structured reasoning over typed plans"
 requires-python = ">=3.10"
 license = {text = "PolyForm-Noncommercial-1.0.0"}
 dependencies = ["networkx>=3.0"]
@@ -17,12 +17,16 @@ test = ["pytest>=7", "pyyaml"]
 [project.scripts]
 hpu = "hpu.cli:main"
 
+[project.entry-points."hpu.domain_packs"]
+strategy-plans = "hpu.packs.strategy_plans.pack:PACK"
+
 [tool.setuptools]
-packages = ["hpu", "hpu.data"]
+packages = ["hpu", "hpu.data", "hpu.packs", "hpu.packs.strategy_plans"]
 package-dir = {"hpu.data" = "data"}
 
 [tool.setuptools.package-data]
 "hpu.data" = ["*.json", "*.md"]
+"hpu.packs.strategy_plans" = ["*.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

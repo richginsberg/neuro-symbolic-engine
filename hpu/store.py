@@ -13,14 +13,15 @@ import copy
 import hashlib
 import json
 from dataclasses import asdict, dataclass, field
-from typing import Any, Iterable
+from typing import TYPE_CHECKING, Any, Iterable
 
 import networkx as nx
 
-from . import expr
-from .ontology import (EDGE_TYPES, ID_PREFIX, NODE_TYPES, OntologyError, schema, validate_edge,
-                       validate_node)
+from .schema import OntologyError, check_value, validate_edge, validate_node
 from .storage import Batch, Snapshot, StoreError
+
+if TYPE_CHECKING:
+    from .packs.protocol import DomainContext
 
 CORE, CROSS = "shared:core", "shared:cross"
 EdgeKey = tuple[str, str, str]  # (source, edge type, target)
@@ -63,7 +64,11 @@ def _edge_str(key: EdgeKey) -> str:
 
 
 class Store:
-    def __init__(self) -> None:
+    def __init__(self, ctx: "DomainContext | None" = None) -> None:
+        if ctx is None:
+            from .packs.registry import default_context
+            ctx = default_context()
+        self.ctx = ctx  # the domain: which node and edge types there are, and what else holds for them
         self.g = nx.MultiDiGraph()
         self.meta: dict[str, Any] = {}
         self.derived: dict[str, list[dict]] = {}      # node id -> findings; owned by the engine
@@ -108,7 +113,7 @@ class Store:
 
     def next_id(self, node_type: str, taken: Iterable[str] = ()) -> str:
         """Next free id, e.g. O8. Skips ids used in the log so history stays unambiguous."""
-        prefix = ID_PREFIX[node_type]
+        prefix = self.ctx.id_prefix[node_type]
         used = set(self.g.nodes) | set(taken)
         for entry in self.log:
             used |= set(entry["after"]["nodes"])
@@ -171,16 +176,14 @@ class Store:
     # ---- op execution -------------------------------------------------------------------
     def _check_refs(self, node_id: str, exprs: Iterable[str]) -> None:
         for text in exprs:
-            for ref, want in expr.parse(text).refs:
+            for ref, want in self.ctx.parse(text).refs:
                 have = self.g.nodes[ref]["type"] if ref in self.g else None
                 if have != want:
                     raise OntologyError(f"{node_id}: {text!r} needs {ref} to be a {want}, "
                                         + (f"but it is a {have}" if have else "but it does not exist"))
 
     def _node_exprs(self, data: dict[str, Any]) -> list[str]:
-        f = data["fields"]
-        return ([f["expression"]] if data["type"] == "Constraint"
-                else f.get("preconditions") or f.get("assumptions") or [])
+        return [e for name, many in self.ctx.expr_fields[data["type"]] for e in ((data["fields"][name] or []) if many else [data["fields"][name]]) if e]
 
     def _live(self, node_id: str) -> dict[str, Any]:
         d = self.node(node_id)
@@ -188,7 +191,7 @@ class Store:
             raise StoreError(f"{node_id} was removed; roll that change back to edit it again")
         return d
 
-    def _check_acyclic(self, src: str, dst: str, etype: str = "depends_on") -> None:
+    def check_acyclic(self, src: str, dst: str, etype: str) -> None:
         """Would src -etype-> dst close a loop? Follows existing links from dst."""
         stack, seen = [dst], set()
         while stack:
@@ -201,18 +204,10 @@ class Store:
 
     def _validate_edge(self, key: EdgeKey, attrs: dict[str, Any]) -> None:
         src, etype, dst = key
-        validate_edge(etype, src, self.node(src)["type"], dst, self.node(dst)["type"], attrs)
-        if via := attrs.get("via"):
-            if via not in self.g or self.node(via)["type"] != "Dependency":
-                raise OntologyError(f"{src} -{etype}-> {dst}: via {via!r} is not a Dependency")
-        if etype == "depends_on":
-            self._check_acyclic(src, dst)
-        if etype == "part_of":
-            if other := [n for n in (src, dst) if self.node(n)["fields"]["type"] != "budget"]:
-                raise OntologyError(f"{src} -part_of-> {dst}: {other[0]} is not a budget")
-            if others := [b for b, _ in self.out(src, "part_of") if b != dst]:
-                raise StoreError(f"{src} is already part of {others[0]}")
-            self._check_acyclic(src, dst, "part_of")
+        validate_edge(self.ctx, etype, src, self.node(src)["type"], dst, self.node(dst)["type"], attrs)
+        self.ctx.check_link(self, src, etype, dst, attrs)
+        if etype in self.ctx.chains:
+            self.check_acyclic(src, dst, etype)
 
     def _execute(self, op: Op, homes: dict[str, str]) -> None:
         if op.op not in OP_KINDS:
@@ -222,12 +217,12 @@ class Store:
                 raise StoreError(f"{op.id} already exists")
             if not op.id or "|" in op.id:
                 raise StoreError(f"invalid id {op.id!r}")
-            values = validate_node(op.type, op.values, op.id)
+            values = validate_node(self.ctx, op.type, op.values, op.id)
             data = {"type": op.type, "fields": values, "retired": False, "chunk": homes[op.id]}
             self._put_node(op.id, data)
         elif op.op == "set":
             d = self._live(op.id)
-            values = validate_node(d["type"], {**d["fields"], **op.values}, op.id)
+            values = validate_node(self.ctx, d["type"], {**d["fields"], **op.values}, op.id)
             data = {**d, "fields": values}
             self._check_refs(op.id, self._node_exprs(data))
             self._put_node(op.id, data)
@@ -237,8 +232,8 @@ class Store:
             if op.id != "as_of":
                 raise StoreError(f"unknown setting {op.id!r} (known: as_of)")
             value = op.values.get("value")
-            validate_node("Action", {"description": "x", "start_date": value, "due_date": value},
-                          "as_of")  # reuses the date check
+            if problem := check_value("date", value):
+                raise OntologyError(f"as_of: {problem}, got {value!r}")
             self._put_meta(op.id, value)
         else:
             key = (op.id, op.type, op.dst)
@@ -321,7 +316,7 @@ class Store:
                     users = [n for n, d in self.g.nodes(data=True) if n != node_id
                              and state["nodes"].get(n, 0) is not None
                              and any(r == node_id for e in self._node_exprs(d)
-                                     for r, _ in expr.parse(e).refs)]
+                                     for r, _ in self.ctx.parse(e).refs)]
                     if extra or users:
                         raise StoreError(f"{node_id} is now used by later changes: "
                                          + ", ".join(sorted(extra) + sorted(users)))
@@ -340,31 +335,7 @@ class Store:
     def _place(self, ops: list[Op]) -> dict[str, str]:
         """Choose a home chunk for each new node from the edges added alongside it."""
         new = {op.id: op.type for op in ops if op.op == "add_node"}
-        if not new:
-            return {}
-        links = [(op.id, op.type, op.dst, op.values) for op in ops if op.op == "add_edge"]
-        homes: dict[str, str] = {}
-        for n, t in new.items():
-            if t in ("Intent", "Strategy"):
-                homes[n] = CORE
-            elif t == "Objective":
-                homes[n] = f"obj:{n}"
-
-        def home(n: str) -> str | None:
-            return homes.get(n) or (self.g.nodes[n]["chunk"] if n in self.g else None)
-
-        def settle(types: set[str], users) -> None:
-            for n in [n for n, t in new.items() if t in types]:
-                found = {home(u) for u in users(n)} - {None}
-                homes[n] = found.pop() if len(found) == 1 else CROSS
-
-        settle({"Plan"}, lambda n: [s for s, k, d, _ in links if k == "decomposed_into" and d == n])
-        settle({"Action"}, lambda n: [s for s, k, d, _ in links if k == "decomposed_into" and d == n])
-        settle({"Metric", "Resource", "Assumption"}, lambda n: [s for s, k, d, _ in links if d == n])
-        settle({"Constraint"}, lambda n: [s for s, k, d, _ in links if d == n])
-        settle({"Dependency"}, lambda n: [x for s, k, d, a in links if a.get("via") == n
-                                          for x in (s, d)])
-        return homes
+        return self.ctx.place(self, new, [(op.id, op.type, op.dst, op.values) for op in ops if op.op == "add_edge"]) if new else {}
 
     # ---- chunk content ----------------------------------------------------------------------
     def chunk_payload(self, chunk: str) -> dict[str, Any]:
@@ -419,7 +390,7 @@ class Store:
             try:
                 values = {k: v for k, v in raw.items() if k not in ("id", "node", "retired")}
                 op = Op("add_node", raw["id"], raw["node"], values=values)
-                validate_node(op.type, op.values, op.id)
+                validate_node(self.ctx, op.type, op.values, op.id)
                 if op.id in seen:
                     raise StoreError(f"{op.id}: duplicate id")
                 seen.add(op.id)
@@ -435,7 +406,7 @@ class Store:
                 for end in (src, dst):
                     if end not in types:
                         raise StoreError(f"{src} -{etype}-> {dst}: unknown element {end}")
-                validate_edge(etype, src, types[src], dst, types[dst], attrs)
+                validate_edge(self.ctx, etype, src, types[src], dst, types[dst], attrs)
                 edge_ops.append(Op("add_edge", src, etype, dst, attrs))
             except (ValueError, TypeError) as err:
                 problems.append({"element": raw, "reason": str(err)})
@@ -459,7 +430,7 @@ class Store:
             if not bad:
                 break
             if not quarantine:
-                self.__init__()
+                self.__init__(self.ctx)
                 raise OntologyError([reason for _, reason in bad])
             for op, reason in bad:
                 problems.append({"element": asdict(op), "reason": reason})
@@ -469,7 +440,7 @@ class Store:
                 self._execute(op, homes)
             except ValueError as err:
                 if not quarantine:
-                    self.__init__()
+                    self.__init__(self.ctx)
                     raise
                 problems.append({"element": asdict(op), "reason": str(err)})
         for raw in doc["nodes"]:

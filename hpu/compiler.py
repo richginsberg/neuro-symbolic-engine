@@ -12,7 +12,7 @@ import json
 import re
 from typing import Any
 
-from .ontology import EDGE_TYPES, NODE_TYPES, schema
+from .packs.registry import default_context
 from .store import OP_KINDS, Change, Op, Store
 
 
@@ -93,7 +93,7 @@ def compile_edit(store: Store, ref: str, changes: dict[str, Any], *types: str) -
         raise CompileError("nothing to change; give at least one field=value")
     node_id = resolve(store, ref, *types)
     node = store.node(node_id)
-    spec, values, ops, shown = schema(node["type"]), {}, [], []
+    spec, values, ops, shown = store.ctx.schemas[node["type"]], {}, [], []
     for name, raw in changes.items():
         if node["type"] == "Objective" and name == "target_metric":
             metric = resolve(store, str(raw), "Metric")
@@ -211,8 +211,9 @@ def compile_resource(store: Store, ref: str | None, fields: dict[str, Any]) -> C
 
 
 # ---- typed JSON (LLM output, `hpu apply`) -------------------------------------------------------
-def compile_json(raw: Any) -> Change:
+def compile_json(raw: Any, ctx: Any = None) -> Change:
     """Strict shape check for a change given as JSON; the ontology check follows on execution."""
+    ctx = ctx or default_context()
     if isinstance(raw, str):
         try:
             raw = json.loads(raw)
@@ -236,7 +237,7 @@ def compile_json(raw: Any) -> Change:
             raise CompileError(f"{where}: missing 'id'")
         if not isinstance(o.get("values", {}), dict):
             raise CompileError(f"{where}.values must be an object")
-        known = NODE_TYPES if o["op"] == "add_node" else EDGE_TYPES if "edge" in o["op"] else None
+        known = ctx.node_types if o["op"] == "add_node" else ctx.edge_types if "edge" in o["op"] else None
         if known is not None and o.get("type") not in known:
             raise CompileError(f"{where}: type must be one of {', '.join(known)}")
         ops.append(Op(o["op"], o["id"], o.get("type", ""), o.get("dst", ""), dict(o.get("values", {}))))

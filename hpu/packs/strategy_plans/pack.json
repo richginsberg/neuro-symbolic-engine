@@ -1,0 +1,14 @@
+{
+ "name": "strategy-plans",
+ "version": "1",
+ "description": "Business plans: goals, the work that serves them, and what that work uses",
+ "heuristics": "heuristics.json",
+ "chain": "depends_on",
+ "commitments": ["Action", "Plan"],
+ "words": {
+  "flow": "results flow from constraints and resources to actions (along depends_on), plans, then objectives",
+  "uncovered": "Uncovered objectives",
+  "healthy": "No problems: every objective is covered and every commitment is valid.",
+  "at_risk": "Objectives most at risk (graded)"
+ }
+}

@@ -3,7 +3,8 @@
 A prototype of **compressed (compiled) structured reasoning** over a business plan.
 
 - **Knowledge is data**: a typed, versioned graph.
-- **Heuristics are instructions**: records in `data/heuristics.json`, run by one interpreter.
+- **Heuristics are instructions**: records in a JSON file, run by one interpreter.
+- **A domain is a pack**: business plans are the built-in one, and others can be added.
 - **Reasoning is applying heuristics to knowledge**, with the least reasoning that settles the question.
 - **Compression is lossy by design**: a memo becomes a graph plus a log of what was thrown away and why.
 
@@ -12,7 +13,7 @@ The core needs no LLM and no network. `DESIGN.md` has the formulas and policies.
 ```
  memo ──► [ingest] ──graph + discard log──►  [HPU core: deterministic]  ◄── heuristics.json
                                               store.py   chunked graph, delta log      (instructions)
- edit ──► [compiler] ──typed Change──►        rules.py   interpreter
+ edit ──► [compiler] ──typed Change──►        interpreter.py
                                               impact.py  findings + graded facts
                                                    │ ImpactReport + telemetry
                                               [router]  L0 lookup → L1 rules → L2 graded → L3 search → L4/L5 model
@@ -114,7 +115,7 @@ output goes through the same validation and retention check, and it cannot disca
 
 ## 2. Heuristics are instructions
 
-`data/heuristics.json` holds 55 records: 21 `evaluate` (findings), 15 `derive` (graded facts), 19 `repair` (typed edits).
+`hpu/packs/strategy_plans/heuristics.json` holds 55 records: 21 `evaluate` (findings), 15 `derive` (graded facts), 19 `repair` (typed edits).
 `hpu heuristics [ID]` prints what actually executes:
 
 ```
@@ -141,6 +142,23 @@ are listed in the report with the reason. `covers` says which finding is meant w
 
 **Every set has a `pack_hash`**, a SHA-256 over what the heuristics do. It is on each log entry and in exports, and a database keeps the heuristics behind it.
 `HPU.load(db, strict_replay=True)` judges the plan by exactly the set it was saved with; `hpu.upgrade_rules()` moves it to the engine's own. A normal load always uses the engine's own.
+
+**What the engine reasons about is a domain pack**: node and link types, rules, and the primitives those rules may call. `strategy-plans` is built in and the default.
+Another pack is a normal Python package that announces itself, and is asked for by name:
+
+```toml
+[project.entry-points."hpu.domain_packs"]
+my-domain = "my_package.pack:PACK"
+```
+```python
+hpu = HPU.from_document(doc, packs=["my-domain"])   # or packs=[PACK], for one that is not installed
+```
+
+- `tests/toy_pack.py` is a complete pack in 50 lines. `hpu/packs/protocol.py` says what each part is for.
+- A saved plan remembers its packs, and is refused when they are not installed. Plans with different packs can be open side by side.
+- Several packs can share a plan. Two that use the same name for a type, link or primitive are refused, as is one that redefines a core primitive.
+- Everything typed works in any domain: edits, findings, repairs, search, undo, saving. Reading memos, plain-English edits and asking models work on business plans only.
+- A pack is code. Install only those you trust: the engine checks what a pack declares, not what its functions do.
 
 ## 3. Graded reasoning
 

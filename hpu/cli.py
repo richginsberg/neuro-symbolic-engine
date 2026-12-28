@@ -120,7 +120,7 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--load", metavar="FILE", help="lay heuristics from a JSON file over the current set")
     c.add_argument("--disable", metavar="ID")
     c.add_argument("--enable", metavar="ID")
-    c.add_argument("--reset", action="store_true", help="back to data/heuristics.json")
+    c.add_argument("--reset", action="store_true", help="back to the engine's own")
     add("rollback", "undo a change").add_argument("change_id")
     add("history", "list changes")
     add("rules", "show the default evaluate instructions")
@@ -157,10 +157,10 @@ def _show_heuristics(rules, args, out) -> int:
 
 
 def _summary(s: dict) -> str:
-    lines = [f"Intent: {'; '.join(s['intent'])}", f"As of {s['as_of']}",
+    lines = [*([f"Intent: {'; '.join(s['intent'])}"] if "intent" in s else []), f"As of {s['as_of']}",
              "Elements: " + ", ".join(f"{n} {t}" for t, n in s["counts"].items() if n) + f"; {s['edges']} edges"]
-    lines.append("\nObjectives")
-    for o in s["objectives"]:
+    lines += ["\nObjectives"] if "objectives" in s else []
+    for o in s.get("objectives", []):
         sign = "+" if o["basis"] == "delta" else ""
         lines.append(f"  {o['id']:4} {'covered  ' if o['covered'] else 'UNCOVERED'} {o['deadline']}  "
                      f"{o['statement']} ({o['metric']} {sign}{o['target']:,})")
