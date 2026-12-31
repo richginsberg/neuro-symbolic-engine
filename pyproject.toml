@@ -21,7 +21,7 @@ hpu = "hpu.cli:main"
 strategy-plans = "hpu.packs.strategy_plans.pack:PACK"
 
 [tool.setuptools]
-packages = ["hpu", "hpu.data", "hpu.packs", "hpu.packs.strategy_plans"]
+packages = ["hpu", "hpu.data", "hpu.metalearn", "hpu.packs", "hpu.packs.strategy_plans"]
 package-dir = {"hpu.data" = "data"}
 
 [tool.setuptools.package-data]

@@ -11,7 +11,7 @@ from .api import HPU
 from .compiler import CompileError, compile_json
 from .decision import DecisionClient
 from .heuristics import LLMClient, LLMCompiler, LLMError, LLMProposer
-from .hif import render
+from .hif import LEVELS, render
 from .impact import telemetry_text
 from .ingest import dump, ingest
 from .router import Order
@@ -35,6 +35,8 @@ def build_parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--db", default=os.environ.get("HPU_DB", ".hpu/plan.db"), help="plan database")
     common.add_argument("--actor", default=os.environ.get("HPU_ACTOR"), help="who to name in the log (default: HPU_ACTOR, else nobody)")
+    common.add_argument("--traces", metavar="FILE", default=os.environ.get("HPU_TRACES"), help="record what is done with findings and repairs here, with copies of the plan "
+                        "(default: HPU_TRACES, else nothing is recorded)")
     common.add_argument("--json", action="store_true", help="print JSON")
     common.add_argument("--max-order", metavar="ORDER", help="most expensive reasoning allowed, L0 to L5 "
                         "(default L3; only L4 and L5 call a model)")
@@ -121,6 +123,13 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--disable", metavar="ID")
     c.add_argument("--enable", metavar="ID")
     c.add_argument("--reset", action="store_true", help="back to the engine's own")
+    c = add("label", "record that a finding is wrong or missing, or what really happened; needs --traces")
+    c.add_argument("id")
+    c.add_argument("level", choices=LEVELS)
+    c.add_argument("verdict", choices=("wrong", "missed", "happened", "did-not-happen"))
+    c.add_argument("--snapshot", metavar="HASH", help="an earlier copy of the plan, for what happened since")
+    c = add("backtest", "try changed heuristics on the plans in --traces; changes nothing")
+    c.add_argument("file", help="heuristics, as for 'heuristics --load'")
     add("rollback", "undo a change").add_argument("change_id")
     add("history", "list changes")
     add("rules", "show the default evaluate instructions")
@@ -219,9 +228,13 @@ def run(args: argparse.Namespace) -> int:
         return 0
     if args.cmd == "heuristics" and not Path(args.db).exists() and not (args.load or args.disable or args.enable or args.reset):
         return _show_heuristics(RULES, args, out)
+    if args.cmd in ("label", "backtest") and not args.traces:
+        raise StoreError("give the file with --traces, or set HPU_TRACES")
+    if args.cmd == "backtest":
+        return _backtest(args, out)
     if not Path(args.db).exists():
         raise StoreError(f"no plan at {args.db}; run 'hpu init' first")
-    hpu = HPU.load(args.db, actor=args.actor)
+    hpu = HPU.load(args.db, actor=args.actor, trace_store=_traces(args))
     if args.cmd in ("status", "summary", "export"):
         _warn(hpu)
     if args.max_order:
@@ -247,6 +260,12 @@ def run(args: argparse.Namespace) -> int:
         report = hpu.repair(decider=DecisionClient.from_env() if args.decide else None, order=args.order, top=args.top, depth=args.depth, beam=args.beam, max_states=args.max_states)
         hpu.save()
         out(report.to_dict(), report.to_text() + ("\n\nNone applied; use: hpu propose --apply-proposal K" if report.plans else ""))
+    elif args.cmd == "label":
+        if args.verdict in ("wrong", "missed"):
+            hpu.feedback(args.id, args.level, args.verdict)
+        else:
+            hpu.outcome(args.id, args.level, args.verdict == "happened", args.snapshot)
+        out({"recorded": True}, f"Recorded: {args.id} {args.level} {args.verdict}")
     elif args.cmd == "dismiss":
         entry = hpu.dismiss(_numbers(args.sentences), args.note)
         hpu.save()
@@ -282,6 +301,24 @@ def run(args: argparse.Namespace) -> int:
             hpu.save()
         out(report.to_dict(), report.to_text())
     return 0
+
+
+def _traces(args: argparse.Namespace):
+    if not args.traces:
+        return None
+    from .metalearn.traces import TraceStore
+    return TraceStore.open(args.traces)
+
+
+def _backtest(args: argparse.Namespace, out) -> int:
+    """Against the heuristics of the plan in --db if there is one, else the engine's own."""
+    from .metalearn.backtest import ShadowBacktester
+    if not Path(args.traces).exists():
+        raise StoreError(f"{args.traces} does not exist")
+    base = HPU.load(args.db).stack if Path(args.db).exists() else None
+    report = ShadowBacktester(_traces(args), base).run(args.file)
+    out(report.to_dict(), report.to_text())
+    return 0 if report.passed else 1
 
 
 def _edit(hpu: HPU, a: argparse.Namespace):

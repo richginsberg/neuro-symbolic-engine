@@ -53,10 +53,12 @@ class HPU:
     `heuristics` lays extra or patched instructions over the default set (layer 2); `rules` replaces that set (layers 0 and 1).
     `packs` names the domain packs, or gives them; the default is strategy-plans. `max_order` is the most
     expensive reasoning allowed; the default stops short of any model. `actor` is who to name in the log:
-    set it to the signed-in user. `clients` maps an Order to its model; the environment is never consulted."""
+    set it to the signed-in user. `clients` maps an Order to its model; the environment is never consulted.
+    `trace_store` (see `hpu.metalearn.traces`) records what people do with findings and repairs, with a copy of the plan. Without one nothing is recorded."""
 
     def __init__(self, store: Store | None = None, mode: str = "incremental",
-                 heuristics: Any = None, max_order: Order | str = Order.L3_SEARCH, actor: str | None = None, clients: Any = None, rules: RuleStack | None = None, packs: Any = None):
+                 heuristics: Any = None, max_order: Order | str = Order.L3_SEARCH, actor: str | None = None, clients: Any = None, rules: RuleStack | None = None, packs: Any = None,
+                 trace_store: Any = None):
         if mode not in ("incremental", "full"):
             raise ValueError(f"unknown mode {mode!r}")
         self.store = store or Store(context(packs))
@@ -76,7 +78,7 @@ class HPU:
         self.max_order = Order.parse(max_order)
         self.engine = Engine(self.store, self.stack.rules)
         self.mode = mode
-        self.actor, self.clients = actor, clients or {}
+        self.actor, self.clients, self.trace_store = actor, clients or {}, trace_store
         self.storage: Storage | None = None
         self.pinned: str | None = None  # the pack hash the plan was last saved with
         self.proposals: list[Proposal] = []
@@ -194,7 +196,10 @@ class HPU:
 
     def dismiss(self, sentences: Any, note: str = "") -> dict[str, Any]:
         """Settle memo sentences left open when the plan was saved. Logged like an edit; returns the log entry."""
-        return self._decide(dismiss, "dismiss memo sentences", sentences, note)
+        entry = self._decide(dismiss, "dismiss memo sentences", sentences, note)
+        if self.trace_store is not None:
+            self._trace("dismiss", None, sentences=sorted(set(sentences)))
+        return entry
 
     def reopen(self, sentences: Any, note: str = "") -> dict[str, Any]:
         """Send discarded memo sentences back to review. Logged like `dismiss`, which can settle them again."""
@@ -244,10 +249,13 @@ class HPU:
         if sentence not in self.unresolved:
             raise StoreError(f"sentence {sentence} is not waiting for review")
         change = self.typed(change.to_dict() if isinstance(change, Change) else change)
+        before = self._copy()
         report = self.apply(Change(f"add memo sentence {sentence}: {change.summary}" + (f" ({note})" if note else ""), change.ops, change.notes), "adopt")
         new = [op.id for op in change.ops if op.op == "add_node"]
         touched = [op.id for op in change.ops if "edge" not in op.op or not {op.id, op.dst} & set(new)]
         self.ingestion = adopt(self.ingestion, sentence, dict.fromkeys(touched), report.change_id, self.actor, note)
+        if self.trace_store is not None:
+            self._trace("adopt", before, sentence=sentence, ops=[asdict(o) for o in change.ops], change_id=report.change_id)
         return report
 
     def _decide(self, decide: Callable, what: str, sentences: Any, note: str) -> dict[str, Any]:
@@ -448,11 +456,14 @@ class HPU:
         moved += [m for m, v in after["meta"].items() if store.meta.get(m) != v]
         if moved:
             raise StoreError(f"cannot roll back {entry['id']}: changed again since: {', '.join(sorted(moved))}")
+        before = self._copy()
         delta = store.revert(entry["before"], strict=True)
         report = self._commit(Change(f"roll back {entry['id']} ({entry['summary']})", []), delta,
                               "rollback", started, reverts=entry["id"])
         if entry["kind"] == "adopt" and self.ingestion:
             self.ingestion = unadopt(self.ingestion, entry["id"])
+        if self.trace_store is not None:
+            self._trace("rollback", before, change_id=entry["id"], undone=entry["kind"], ops=entry["ops"])
         return report
 
     def reader(self) -> Reader:
@@ -493,6 +504,10 @@ class HPU:
         `decider` (anything with probability(text, question)) judges what each plan claims."""
         report = Router(self, clients, decider).repair(**options)
         self.proposals, self._proposals_head = report.proposals, len(self.store.log)
+        if self.trace_store is not None and report.problems:
+            t = report.telemetry
+            self._trace("repair", self._copy(), problems=report.problems, order=t["order_used"], escalations=t["escalations"], unresolved=t.get("unresolved"),
+                        plans=[{"ops": p.change["ops"], "heuristics": p.heuristics, "assumptions": len(p.assumes), "utility": p.utility, "concedes": p.concedes} for p in report.plans])
         return report
 
     @_plans_only
@@ -549,7 +564,58 @@ class HPU:
         verdict = self.preview(change)
         if not verdict.ok:
             raise Rejected(verdict)
-        return self.apply(change, kind="proposal")
+        before, chosen = self._copy(), self.proposals[k - 1]
+        report = self.apply(change, kind="proposal")
+        if self.trace_store is not None:
+            self._trace("proposal", before, ops=[asdict(o) for o in change.ops], source=chosen.source, heuristic=chosen.heuristic, rank=k, offered=len(self.proposals), change_id=report.change_id)
+        return report
+
+    # ---- signals for learning, only with a trace store ------------------------------------------------------------
+    def feedback(self, element: str, level: str, verdict: str) -> None:
+        """Record a person's word on the plan as it is: this finding is 'wrong', or one was 'missed'. Changes nothing in the plan."""
+        there = [f["rule"] for f in self._labelled(element).get(element, []) if f["level"] == level]
+        if verdict not in ("wrong", "missed"):
+            raise StoreError("feedback is either wrong or missed")
+        if bool(there) != (verdict == "wrong"):
+            raise StoreError(f"{element} is {'not' if verdict == 'wrong' else 'already'} flagged as {level}")
+        from .metalearn.traces import TraceRecord, digest
+        doc = self._copy()
+        self.trace_store.add(TraceRecord(verdict, _now(), self.pack_hash, self.head, digest(doc), element, level, tuple(sorted(set(there)))), doc)
+
+    def outcome(self, element: str, level: str, real: bool, snapshot: str | None = None) -> None:
+        """Record what really happened: was there this problem with the element, in the plan as it is or as it was in a snapshot?"""
+        self._labelled(element if snapshot is None else None)
+        from .metalearn.traces import OutcomeRecord, digest
+        doc = self._copy() if snapshot is None else self.trace_store.document(snapshot)
+        if doc is None:
+            raise StoreError(f"there is no snapshot {snapshot}")
+        if all(n["id"] != element for n in doc["nodes"]):
+            raise StoreError(f"the snapshot has no element {element!r}")
+        self.trace_store.add(OutcomeRecord(element, level, real, _now(), digest(doc), self.pack_hash), doc)
+
+    def _labelled(self, element: str | None) -> dict[str, list[dict]]:
+        if self.trace_store is None:
+            raise StoreError("nothing is being recorded; give a trace store")
+        if element is not None:
+            self.store.node(element)  # raises if unknown
+        return self.store.derived
+
+    def _copy(self) -> dict[str, Any] | None:
+        """The plan as a document, for a trace store to keep. None, at no cost, without one."""
+        if self.trace_store is None:
+            return None
+        doc = self.store.to_document()
+        if self.store.ctx.names != (DEFAULT,):
+            doc["meta"]["packs"] = list(self.store.ctx.names)
+        return json.loads(json.dumps(doc))
+
+    def _trace(self, kind: str, doc: dict[str, Any] | None, **data: Any) -> None:
+        """Keep a signal. The person's action has been carried out by now, so a store that fails must not make it look otherwise."""
+        from .metalearn.traces import TraceRecord, digest
+        try:
+            self.trace_store.add(TraceRecord(kind, _now(), self.pack_hash, self.head, digest(doc) if doc is not None else None, data=data), doc)
+        except Exception as err:  # noqa: BLE001 - whatever the store is
+            warnings.warn(f"this was not recorded for learning: {err}", stacklevel=3)
 
     # ---- inspection --------------------------------------------------------------------------------------------
     def summary(self) -> dict[str, Any]:

@@ -237,6 +237,30 @@ Every evaluation records the facts it read, and that record is the reverse depen
 On a dense plan an edit to shared work reaches much further, as it should. Rules as data cost speed: the seed objective
 edit took 1.1 ms with hardcoded Python rules.
 
+## Learning from use
+
+**Nothing is recorded unless you ask for it.** Give the engine a trace store, or set `--traces FILE` (or `HPU_TRACES`) on the command line, and it notes what people do: memo
+sentences dismissed or added, repairs asked for and applied, changes rolled back, and findings marked wrong or missing. Each note comes with a copy of the plan at that moment. It does
+not say who acted and leaves out their comments, but the copy holds whatever is in the plan, names included. Delete the file to delete it all.
+
+```python
+from hpu.metalearn.traces import TraceStore
+hpu = HPU.load(db, trace_store=TraceStore.open("traces.db"))     # or traces.jsonl, one record a line
+hpu.feedback("A13", "stale", "wrong")                            # a person's word: wrong, or missed
+hpu.outcome("A13", "stale", real=False, snapshot=earlier)        # what really happened, which outranks it
+```
+
+**`hpu backtest rules.json --traces traces.db` tries changed heuristics on those plans.** It changes nothing, and prints a card in plain English. A change has to pass four gates:
+
+| Gate | The change... |
+|---|---|
+| a | is valid, leaves the core alone, and runs on every plan without an error |
+| b | gives the same answer step by step as from scratch, over up to 40 edits on each plan |
+| c | finds no fewer real problems and raises no more false alarms, on what is known to be right or wrong |
+| d | stays within a budget of steps and time on every plan |
+
+Without a single known finding, gate c fails: nothing can be said. Findings that come or go without anybody having said which is right are listed, not scored.
+
 ## What is checked
 
 - Incremental equals full recompute, graded facts included, under random edits on sparse and dense plans.

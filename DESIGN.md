@@ -75,6 +75,20 @@ its layer; one that rewrites it moves it to layer 2. Core and `locked` records t
 `pack_hash` covers the resulting records and weights, but not notes or loading order, plus `INTERPRETER`, a number to raise when a primitive changes its answer. A strict replay
 recomputes the hash and refuses if it differs.
 
+## Traces and backtests
+`hpu/metalearn` is imported only when a trace store is given or a backtest is run; the engine never reads what is recorded.
+
+- **`TraceStore`** (SQLite or JSON lines) is append-only: records in order, and plan documents under their SHA-256. A document that no longer matches its name is not used.
+  A store that fails gives a warning, not an error: by then the person's change has been made.
+- **Seven signals:** `dismiss`, `adopt`, `proposal`, `rollback`, `repair` (with the escalations and the plans offered), `wrong` and `missed`. The last two and `OutcomeRecord` are labels:
+  (snapshot, element, level) -> was it real? An outcome outranks a person's word, and the later word the earlier.
+- **`ShadowBacktester`** lays a candidate over the set in force as `load_heuristics` would, and judges each snapshot with both. Aggregate recall and false alarms decide gate (c);
+  single cases that got worse are listed on the `EvidenceCard`.
+- **Gate (b)** edits half on fact keys that the changed heuristics read, half spread over the plan, so that a primitive reading behind the Reader's back is caught where an edit hits it.
+  That is a sample, not a proof.
+- **Gate (d)** counts Python calls with a profile hook, which is the same on every machine and can stop a rule in the middle. It also stops text or lists above a million parts.
+  The limit is three million calls, or three times what the present set needs. The clock is only a backstop.
+
 ## Graded reasoning
 - `confidence = certainty(rule) x evidence`, where the evidence for a chained finding is its cause's confidence.
 - `degree` in 0..1. `saturate(x) = x / (1 + x)` for overruns (15% gives 0.13, 100% gives 0.5);
