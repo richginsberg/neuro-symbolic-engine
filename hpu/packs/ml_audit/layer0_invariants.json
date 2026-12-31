@@ -1,0 +1,7 @@
+{"note": "What must always hold. Nothing that is loaded later can change, switch off or hide these.",
+ "heuristics": [
+ {"id": "MA-SEEN", "kind": "evaluate", "target_type": "Evaluation", "salience": 90, "when": [{"let": {"seen": "seen_in_training(self)"}}, "seen"],
+  "then": {"level": "invalid", "message": "scored on data the model was trained on: {join(seen)}", "cause": [["MA-SEEN", "{seen[0]}", "used for training and for the score"]]}},
+ {"id": "MA-FORBIDDEN", "kind": "evaluate", "target_type": "Dataset", "salience": 90, "when": ["get(self, 'allows') == 'nothing'"],
+  "then": {"level": "violated", "message": "its terms do not allow it to be used"}}
+]}

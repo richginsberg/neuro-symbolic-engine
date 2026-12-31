@@ -154,6 +154,8 @@ my-domain = "my_package.pack:PACK"
 hpu = HPU.from_document(doc, packs=["my-domain"])   # or packs=[PACK], for one that is not installed
 ```
 
+- `ml-audit` is a second pack that ships with the engine: datasets, models, the evaluations that speak for them, and releases. It shares nothing with business plans but the engine. It is an example
+  to build on, with thresholds that are starting points, and not legal or compliance advice.
 - `tests/toy_pack.py` is a complete pack in 50 lines. `hpu/packs/protocol.py` says what each part is for.
 - A saved plan remembers its packs, and is refused when they are not installed. Plans with different packs can be open side by side.
 - Several packs can share a plan. Two that use the same name for a type, link or primitive are refused, as is one that redefines a core primitive.
@@ -278,10 +280,13 @@ hpu metalearn propose --traces traces.db      # asks the model set in HPU_LLM_MO
 hpu metalearn review ID                       # what it changes, the evidence, and the record itself
 hpu metalearn promote ID --by "Ada" --traces traces.db
 hpu metalearn rollback 1 --by "Ada"           # version 1 is in force again
+hpu metalearn compress --traces traces.db     # say once what several learned heuristics each say; asks no model
 ```
 
 - `propose` gathers three kinds of mistake: real problems that nothing flagged, false alarms, and problems that took a model to repair. It needs at least three alike.
 - The model answers in the heuristic format, never in code. An answer that does not compile, fails on past plans or works only on the cases it was shown goes back with the reason, up to three times, and is then dropped.
+- `compress` finds learned heuristics that open with the same tests and gives those tests a name. It is offered only if every finding, fact and reason stays the same on all past plans and on edits
+  of them, and like the rest it waits for `promote`. One thing does change: a threshold they shared is one number afterwards.
 - If a heuristic needs a function that does not exist, the request is listed under `requests`. Nothing is built from it.
 - The model is told ids, dates, numbers, choices and links of the plans concerned. Names, descriptions, owners and messages are left out.
 - A proposal takes effect only when somebody promotes it by name, and it has to pass the backtest again at that moment.

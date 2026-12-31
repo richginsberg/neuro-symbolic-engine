@@ -132,8 +132,8 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("file", help="heuristics, as for 'heuristics --load'")
     c = add("calibrate", "work out better certainties, thresholds and repair costs from --traces; applies nothing")
     c.add_argument("--out", metavar="FILE", help="write them as heuristics, if they pass the backtest")
-    c = add("metalearn", "new heuristics from --traces: a model proposes, you decide")
-    c.add_argument("do", choices=("propose", "review", "promote", "reject", "rollback", "install", "versions", "requests"))
+    c = add("metalearn", "new heuristics from --traces: a model proposes, or shared tests get a name; you decide")
+    c.add_argument("do", choices=("propose", "compress", "review", "promote", "reject", "rollback", "install", "versions", "requests"))
     c.add_argument("which", nargs="?", help="a candidate, or for rollback a version number")
     c.add_argument("--registry", metavar="FILE", default=os.environ.get("HPU_REGISTRY", ".hpu/learned.db"))
     c.add_argument("--by", metavar="NAME", help="who decides; never taken from the environment")
@@ -237,7 +237,7 @@ def run(args: argparse.Namespace) -> int:
         return 0
     if args.cmd == "heuristics" and not Path(args.db).exists() and not (args.load or args.disable or args.enable or args.reset):
         return _show_heuristics(RULES, args, out)
-    if (args.cmd in ("label", "backtest", "calibrate") or args.cmd == "metalearn" and args.do in ("propose", "promote")) and not args.traces:
+    if (args.cmd in ("label", "backtest", "calibrate") or args.cmd == "metalearn" and args.do in ("propose", "compress", "promote")) and not args.traces:
         raise StoreError("give the file with --traces, or set HPU_TRACES")
     if args.cmd in ("backtest", "calibrate"):
         return _learn(args, out)
@@ -369,6 +369,14 @@ def _metalearn(args: argparse.Namespace, out) -> int:
             lines.append(f"{t.cluster.title}\n  {said}")
             rows.append({"cluster": t.cluster.title, "candidate": t.candidate.id if t.candidate else None, "request": t.request.name if t.request else None, "reason": t.reason, "rejected": t.rejected})
         out(rows, "\n".join(lines) + "\n\nNothing has changed. Read each one with: hpu metalearn review ID" if tries else "Nothing goes wrong often enough to ask about.")
+    elif args.do == "compress":
+        from .metalearn.compress import Tier3Compressor
+        found, report = Tier3Compressor(_traces(args), base()).compress()
+        if found:
+            registry.submit(found)
+        out({"candidate": found.id if found else None, **report.to_dict()},
+            report.to_text() + (f"\n\nNothing has changed. Read it with: hpu metalearn review {found.id}" if found else ""))
+        return 0 if found or not report.motifs else 1
     elif args.do == "review":
         rows = [registry.candidate(args.which)] if args.which else registry.candidates("waiting")
         out(rows, "\n\n".join(f"{c['id']}  {c['status']}  for {c['cluster']}\n{c['card']}\n\n{json.dumps(c['record'], indent=1, ensure_ascii=False)}" if args.which else f"{c['id']}  {c['record']['id']}  for {c['cluster']}" for c in rows) or "Nothing is waiting.")

@@ -19,14 +19,16 @@ hpu = "hpu.cli:main"
 
 [project.entry-points."hpu.domain_packs"]
 strategy-plans = "hpu.packs.strategy_plans.pack:PACK"
+ml-audit = "hpu.packs.ml_audit.pack:PACK"
 
 [tool.setuptools]
-packages = ["hpu", "hpu.data", "hpu.metalearn", "hpu.packs", "hpu.packs.strategy_plans"]
+packages = ["hpu", "hpu.data", "hpu.metalearn", "hpu.packs", "hpu.packs.strategy_plans", "hpu.packs.ml_audit"]
 package-dir = {"hpu.data" = "data"}
 
 [tool.setuptools.package-data]
 "hpu.data" = ["*.json", "*.md"]
 "hpu.packs.strategy_plans" = ["*.json"]
+"hpu.packs.ml_audit" = ["*.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

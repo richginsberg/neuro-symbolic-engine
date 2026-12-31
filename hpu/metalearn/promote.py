@@ -155,7 +155,7 @@ class Layer2Registry(_Events):
 
 def promote_candidate(registry: Layer2Registry, name: str, tester: ShadowBacktester, by: str, note: str = "") -> Version:
     """Let a waiting candidate into the learned set, as a new version. `tester` holds the set now in force; the candidate has to pass all four gates against it
-    again, because the set or the traces may have changed since it was proposed. Plans get it with `install`."""
+    again, or for a compressed set give the same answers again, because the set or the traces may have changed since it was proposed. Plans get it with `install`."""
     _person(by)
     c = registry.candidate(name)
     if c["status"] != "waiting":
@@ -165,10 +165,16 @@ def promote_candidate(registry: Layer2Registry, name: str, tester: ShadowBacktes
         raise NotPromoted(f"the learned heuristics given are not those of version {active.number}, which is active; install that first")
     if c["record"]["id"] in base.rules:
         raise NotPromoted(f"{c['record']['id']} exists already")
-    report = tester.run(c["record"])
-    if not report.passed:
-        raise NotPromoted("it no longer passes the backtest", report)
-    stack, _ = tester.lay(c["record"])
+    if "heuristics" in c["record"]:  # the learned set said more briefly: it has to be the same answers, not better ones
+        from .compress import Tier3Compressor
+        stack, report = Tier3Compressor(tester.traces, base, c["record"].get("least", 3), tester.limits).again(c["record"])
+        if not report.passed:
+            raise NotPromoted(report.why, report)
+    else:
+        report = tester.run(c["record"])
+        if not report.passed:
+            raise NotPromoted("it no longer passes the backtest", report)
+        stack, _ = tester.lay(c["record"])
 
     def work(con: sqlite3.Connection) -> int:
         if any(b.get("candidate") == name for _, b in registry._all(con, "version", "rejected")):

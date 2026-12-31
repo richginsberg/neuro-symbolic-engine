@@ -1,0 +1,15 @@
+{
+ "name": "ml-audit",
+ "version": "1",
+ "description": "Machine learning releases: the data, the models trained on it, the tests that speak for them, and what goes out",
+ "invariants": "layer0_invariants.json",
+ "heuristics": "heuristics.json",
+ "chain": "derived_from",
+ "commitments": ["Evaluation", "Model", "Release"],
+ "words": {
+  "flow": "results flow from datasets (along derived_from) to evaluations, models, then releases",
+  "uncovered": "Claims without a test",
+  "healthy": "No problems: every claim is tested, and every test still counts.",
+  "at_risk": "Releases most at risk (graded)"
+ }
+}

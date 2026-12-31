@@ -113,6 +113,17 @@ checked when it is read back. `promote_candidate` needs a name, a candidate that
 `rollback_layer2` only moves the pointer. `install` gives a plan the active version's learned part over the plan's own core and domain set, as a logged change.
 Nothing in `propose` can reach `promote`, `install` or a plan.
 
+## Compressing what was learned
+`MotifMiner` compares the openings of a workspace's own `evaluate` and `derive` heuristics, whatever their variables are called, and takes the one that saves the most words, then the next. The opening
+becomes a derive heuristic at salience 100, and the others ask for its fact.
+
+- **Only a common opening is moved.** Its tests then run in the same order on the same elements as before, so nothing fails that did not fail before. Tests from the middle would lose the guards in front of them.
+- **It ends at the first link or list.** Those can hold several times and give several findings, while a fact is there once.
+- **Same node type only.** Another type has another rank, and may read less.
+- **Left alone:** exceptions, since they may rest on layers 0 and 1 only; anything that opens with a fact of its own element; and repairs, which also run on elements that have no facts.
+- **Then it is checked.** `Tier3Compressor` judges every past plan and edits of it by both sets. The first finding, fact, hidden finding or repair that differs, or an edit on which only one of them fails, rejects the whole proposal.
+- **Promotion does it all again** on the set in force, and refuses a record that is not exactly what compressing that set gives.
+
 ## Graded reasoning
 - `confidence = certainty(rule) x evidence`, where the evidence for a chained finding is its cause's confidence.
 - `degree` in 0..1. `saturate(x) = x / (1 + x)` for overruns (15% gives 0.13, 100% gives 0.5);

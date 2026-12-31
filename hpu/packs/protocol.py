@@ -49,18 +49,21 @@ class DomainPack:
     check_fields: Callable[[str, dict], str | None] | None = None  # what is wrong with a node beyond single fields
     check_link: Callable[..., None] | None = None      # (store, src, type, dst, attributes): raises when a link is not allowed
     place: Callable[..., dict[str, str]] | None = None  # (store, new nodes, links) -> the chunk each new node is stored in
-    risks: Callable[..., list[dict]] | None = None     # (store, facts) -> what is most at risk, worst first
+    risks: Callable[..., list[dict]] | None = None     # (store, facts) -> [{id, risk 0..1, because: [text]}], worst first
     evaluator: Callable[..., Any] | None = None        # what repairs cost, see hpu.search.Evaluator
     ingest_adapter: Callable[..., Any] | None = None   # prose to a plan
     outcome_evaluator: Callable[..., float | None] | None = None  # (store, facts, node, level) -> how likely the graded facts make that problem, 0..1
 
     @classmethod
     def from_directory(cls, path: Path, **parts: Any) -> "DomainPack":
-        """A pack whose name, version, wording and rules are in `pack.json` and the heuristics file it names."""
+        """A pack whose name, version, wording and rules are in `pack.json` and the files it names. All records in its `invariants` file belong to layer 0."""
         manifest = json.loads((path / "pack.json").read_text())
-        if unknown := sorted(set(manifest) - {"name", "version", "description", "heuristics", "chain", "commitments", "words"}):
+        if unknown := sorted(set(manifest) - {"name", "version", "description", "heuristics", "invariants", "chain", "commitments", "words"}):
             raise HeuristicError(f"{path / 'pack.json'}: unknown entries {', '.join(unknown)}")
         rules = read_heuristics(path / manifest.pop("heuristics")) if "heuristics" in manifest else {}
+        if "invariants" in manifest:
+            fixed = read_heuristics(path / manifest.pop("invariants"))["heuristics"]
+            rules = {**rules, "heuristics": [{**r, "layer": 0} for r in fixed] + rules.get("heuristics", [])}
         if "commitments" in manifest:
             manifest["commitments"] = tuple(manifest["commitments"])
         return cls(**{"heuristics": rules, **manifest, **parts})
