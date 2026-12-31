@@ -534,6 +534,10 @@ class HPU:
     def reset_heuristics(self) -> ImpactReport:
         return self._install(self.stack.learn([]), "heuristics: back to the defaults")
 
+    def use_learned(self, records: Iterable[dict], utility: dict[str, Any] | None, summary: str) -> ImpactReport:
+        """Replace what was learned, records and costs, and re-evaluate. Core and domain heuristics stay. If anything fails, the old set stays."""
+        return self._install(self.stack.learn(records, utility), summary)
+
     def upgrade_rules(self, rules: RuleStack | None = None) -> ImpactReport:
         """Judge the plan by the engine's own core and domain heuristics from now on, or by `rules`. What the workspace learned stays."""
         new = (rules or self.store.ctx.stack).learn(self.custom, self.custom_utility)

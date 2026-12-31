@@ -132,6 +132,13 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("file", help="heuristics, as for 'heuristics --load'")
     c = add("calibrate", "work out better certainties, thresholds and repair costs from --traces; applies nothing")
     c.add_argument("--out", metavar="FILE", help="write them as heuristics, if they pass the backtest")
+    c = add("metalearn", "new heuristics from --traces: a model proposes, you decide")
+    c.add_argument("do", choices=("propose", "review", "promote", "reject", "rollback", "install", "versions", "requests"))
+    c.add_argument("which", nargs="?", help="a candidate, or for rollback a version number")
+    c.add_argument("--registry", metavar="FILE", default=os.environ.get("HPU_REGISTRY", ".hpu/learned.db"))
+    c.add_argument("--by", metavar="NAME", help="who decides; never taken from the environment")
+    c.add_argument("--note", default="")
+    c.add_argument("--most", type=int, default=5, help="how many kinds of mistake to ask the model about")
     add("rollback", "undo a change").add_argument("change_id")
     add("history", "list changes")
     add("rules", "show the default evaluate instructions")
@@ -230,10 +237,12 @@ def run(args: argparse.Namespace) -> int:
         return 0
     if args.cmd == "heuristics" and not Path(args.db).exists() and not (args.load or args.disable or args.enable or args.reset):
         return _show_heuristics(RULES, args, out)
-    if args.cmd in ("label", "backtest", "calibrate") and not args.traces:
+    if (args.cmd in ("label", "backtest", "calibrate") or args.cmd == "metalearn" and args.do in ("propose", "promote")) and not args.traces:
         raise StoreError("give the file with --traces, or set HPU_TRACES")
     if args.cmd in ("backtest", "calibrate"):
         return _learn(args, out)
+    if args.cmd == "metalearn":
+        return _metalearn(args, out)
     if not Path(args.db).exists():
         raise StoreError(f"no plan at {args.db}; run 'hpu init' first")
     hpu = HPU.load(args.db, actor=args.actor, trace_store=_traces(args))
@@ -329,6 +338,68 @@ def _learn(args: argparse.Namespace, out) -> int:
     report = ShadowBacktester(_traces(args), base).run(args.file)
     out(report.to_dict(), report.to_text())
     return 0 if report.passed else 1
+
+
+def _metalearn(args: argparse.Namespace, out) -> int:
+    from .metalearn.backtest import ShadowBacktester
+    from .metalearn.promote import Layer2Registry, NotPromoted, PrimitiveRequestStore, install, promote_candidate, rollback_layer2
+    registry, wanted = Layer2Registry(args.registry), PrimitiveRequestStore(args.registry)
+    if args.do in ("promote", "reject", "rollback") and not (args.which and args.by):
+        raise StoreError(f"{args.do} needs {'a version number' if args.do == 'rollback' else 'a candidate'} and --by NAME")
+    hpu = HPU.load(args.db, actor=args.by or args.actor) if Path(args.db).exists() else None
+
+    def base():
+        """What is in force: the plan's set, or without a plan the engine's own with the active version."""
+        from .packs.registry import default_context
+        v = registry.active()
+        return hpu.stack if hpu else default_context().stack.learn(v.learned, v.utility) if v else None
+    if args.do == "propose":
+        from .metalearn.propose import Tier2Proposer
+        clients = _env_clients()
+        if not clients:
+            raise StoreError("set HPU_LLM_MODEL to the model to ask")
+        tries = Tier2Proposer(clients[max(clients)], _traces(args), base()).propose(args.most)
+        lines, rows = [], []
+        for t in tries:
+            if t.candidate:
+                registry.submit(t.candidate)
+            if t.request:
+                wanted.add(t.request)
+            said = f"candidate {t.candidate.id}, {t.candidate.record['id']}" if t.candidate else f"asks for a function {t.request.signature}: {t.request.why}" if t.request else t.reason
+            lines.append(f"{t.cluster.title}\n  {said}")
+            rows.append({"cluster": t.cluster.title, "candidate": t.candidate.id if t.candidate else None, "request": t.request.name if t.request else None, "reason": t.reason, "rejected": t.rejected})
+        out(rows, "\n".join(lines) + "\n\nNothing has changed. Read each one with: hpu metalearn review ID" if tries else "Nothing goes wrong often enough to ask about.")
+    elif args.do == "review":
+        rows = [registry.candidate(args.which)] if args.which else registry.candidates("waiting")
+        out(rows, "\n\n".join(f"{c['id']}  {c['status']}  for {c['cluster']}\n{c['card']}\n\n{json.dumps(c['record'], indent=1, ensure_ascii=False)}" if args.which else f"{c['id']}  {c['record']['id']}  for {c['cluster']}" for c in rows) or "Nothing is waiting.")
+    elif args.do == "reject":
+        registry.reject(args.which, args.by, args.note)
+        out({"rejected": args.which}, f"Rejected {args.which}")
+    elif args.do == "install":
+        if not hpu:
+            raise StoreError(f"there is no plan in {args.db}")
+        report = install(hpu, registry)
+        if report:
+            hpu.save()
+        out({"installed": bool(report), "pack_hash": hpu.pack_hash}, report.to_text() if report else "The plan uses the active version already.")
+    elif args.do == "versions":
+        now, rows = registry.active(), registry.versions()
+        out({"active": now.number if now else None, "versions": [v.__dict__ for v in rows], "history": registry.history()},
+            "\n".join(f"{'*' if v.number == now.number else ' '} {v.number}  {v.pack_hash[:12]}  {len(v.learned)} learned  by {v.by}  {v.at}  {v.note}" for v in rows) or "No versions yet.")
+    elif args.do == "requests":
+        rows = wanted.requests()
+        out([r.__dict__ for r in rows], "\n".join(f"{r.signature}\n  {r.why}\n  for {r.cluster}" for r in rows) or "No functions were asked for.")
+    else:
+        try:
+            v = promote_candidate(registry, args.which, ShadowBacktester(_traces(args), base()), args.by, args.note) if args.do == "promote" else \
+                rollback_layer2(registry, int(args.which), args.by, args.note)
+        except NotPromoted as err:
+            raise StoreError(f"{err}{chr(10) + err.report.to_text() if err.report else ''}") from None
+        report = install(hpu, registry) if hpu else None
+        if report:
+            hpu.save()
+        out({"active": v.number, "pack_hash": v.pack_hash}, f"Version {v.number} is active." + (f"\n\n{report.to_text()}" if report else ""))
+    return 0
 
 
 def _edit(hpu: HPU, a: argparse.Namespace):

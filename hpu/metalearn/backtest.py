@@ -13,9 +13,10 @@ import time
 from dataclasses import asdict, dataclass, field
 from typing import Any, Iterable
 
+from ..heuristics import repairs
 from ..hif import HeuristicError, render
 from ..impact import Engine
-from ..interpreter import RuleStack, read_heuristics
+from ..interpreter import Reader, RuleStack, read_heuristics
 from ..packs.registry import DEFAULT
 from ..search import check_weights
 from ..store import Op, Store, natural
@@ -193,6 +194,8 @@ class ShadowBacktester:
         if self.traces.damaged:
             report.skipped_snapshots.append({"snapshot": "", "why": f"{_many(self.traces.damaged, 'record')} could not be read"})
         types = {stack.rules[r["id"]].node_type for r in report.candidate["heuristics"]}
+        fixes = {r["id"]: stack.rules[r["id"]] for r in report.candidate["heuristics"] if stack.rules[r["id"]].kind == "repair"}
+        judges = [r for r in report.candidate["heuristics"] if r["id"] not in fixes]  # what can change a finding
         probed, share = 0, min(self.limits.probes, max(5, self.limits.probes_in_all // max(1, len(names)))) if types else 0
         for turn, name in enumerate(names):
             store, why = self._open(name)
@@ -216,6 +219,8 @@ class ShadowBacktester:
                     new.run(full=True)
                 report.steps["after"] = max(report.steps["after"], meter.steps)
                 now = flags(store)
+                with meter:
+                    self._repair(store, new, fixes)
                 tried, wrong = self._probe(store, new, types, most, share, turn)
             except OverBudget as err:
                 return fail("d", f"{err} on plan {name[:12]}")
@@ -234,9 +239,9 @@ class ShadowBacktester:
         a, b = report.after, report.before
         worse = [w for w, is_so in ((f"it finds {a.caught} of {a.real} real problems, was {b.caught}", a.caught < b.caught),
                                     (f"it raises {a.false_alarms} false alarms, was {b.false_alarms}", a.false_alarms > b.false_alarms)) if is_so]
-        if not a.real + a.unreal and report.candidate["heuristics"]:
+        if not a.real + a.unreal and judges:
             return fail("c", "no finding on these plans is known to be right or wrong, so nothing can be said")
-        gates["c"] = Gate("c", not worse, "; ".join(worse) or ("" if report.candidate["heuristics"] else "only costs of repairs change, so no finding does"))
+        gates["c"] = Gate("c", not worse, "; ".join(worse) or ("" if judges else "only repairs or what they cost change, so no finding does"))
         return report
 
     def _open(self, name: str) -> tuple[Store | None, str]:
@@ -268,6 +273,11 @@ class ShadowBacktester:
         for key in sorted(was ^ now, key=lambda k: (natural(k[0]), k[1])):
             if key not in known:
                 report.unlabeled_drift.append({"snapshot": name, "subject": key[0], "level": key[1], "change": "appears" if key in now else "goes away"})
+
+    def _repair(self, store: Store, engine: Engine, fixes: dict[str, Any]) -> None:
+        """Judging a plan never runs a repair, so do that here: it must not fail on anything that is flagged."""
+        if fixes:
+            repairs(fixes, Reader(store, store.derived, engine.facts), sorted(store.derived, key=natural), store.next_id)
 
     # ---- gate (b) ----
     def _probe(self, store: Store, engine: Engine, types: set[str], most: int, share: int, turn: int) -> tuple[int, str]:

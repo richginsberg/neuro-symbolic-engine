@@ -271,6 +271,24 @@ and `hpu heuristics --load tuned.json` is then up to you.
 - People see the best-rated repair first and may take it for that reason. Their choices therefore favour the costs that were in force.
 - So far this has only been tried on made-up cases.
 
+**`hpu metalearn` lets a model propose new heuristics, and you decide.**
+
+```bash
+hpu metalearn propose --traces traces.db      # asks the model set in HPU_LLM_MODEL; changes nothing
+hpu metalearn review ID                       # what it changes, the evidence, and the record itself
+hpu metalearn promote ID --by "Ada" --traces traces.db
+hpu metalearn rollback 1 --by "Ada"           # version 1 is in force again
+```
+
+- `propose` gathers three kinds of mistake: real problems that nothing flagged, false alarms, and problems that took a model to repair. It needs at least three alike.
+- The model answers in the heuristic format, never in code. An answer that does not compile, fails on past plans or works only on the cases it was shown goes back with the reason, up to three times, and is then dropped.
+- If a heuristic needs a function that does not exist, the request is listed under `requests`. Nothing is built from it.
+- The model is told ids, dates, numbers, choices and links of the plans concerned. Names, descriptions, owners and messages are left out.
+- A proposal takes effect only when somebody promotes it by name, and it has to pass the backtest again at that moment.
+- Versions are never deleted. A plan saved under a version you rolled back from can still be loaded with `strict_replay` and gives the same answers.
+- Whoever can write to the registry file can enter any name: it is a record, not a sign-in.
+- So far this has only been tried with a stand-in for the model and made-up cases.
+
 ## What is checked
 
 - Incremental equals full recompute, graded facts included, under random edits on sparse and dense plans.

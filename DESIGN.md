@@ -102,6 +102,17 @@ recomputes the hash and refuses if it differs.
 
 `C-STRAIN` and `O-COVERAGE-GRADED` name their thresholds in `params` for this. They answer as before, but the `pack_hash` of the built-in set is a new one.
 
+## Proposing and promoting heuristics
+`TraceClusterer` judges past plans with the present set and groups what it gets wrong by kind, node type, level and, for false alarms, the heuristics that raise them.
+`Tier2Proposer` asks for one record per cluster and checks it in this order: the format and what the cluster calls for, `compile_rule` against the whitelist, nothing learned by heart
+(ids or text of the plans), the four gates under their step budget, and at least one case put right both among those shown and among the third held back.
+For an escalation the new repair has to clear the problem in a preview, with ops that the present repairs do not offer. Such a candidate changes no finding, so gate (c) has nothing to compare.
+
+`Layer2Registry` is an SQLite log that is only ever added to. It holds candidates, rejections, versions and which version is active. A version stores the whole rule set, so its `pack_hash` can be
+checked when it is read back. `promote_candidate` needs a name, a candidate that nobody has decided on, a base equal to the active version, and a fresh pass of all four gates.
+`rollback_layer2` only moves the pointer. `install` gives a plan the active version's learned part over the plan's own core and domain set, as a logged change.
+Nothing in `propose` can reach `promote`, `install` or a plan.
+
 ## Graded reasoning
 - `confidence = certainty(rule) x evidence`, where the evidence for a chained finding is its cause's confidence.
 - `degree` in 0..1. `saturate(x) = x / (1 + x)` for overruns (15% gives 0.13, 100% gives 0.5);
