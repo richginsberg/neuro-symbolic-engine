@@ -52,7 +52,7 @@ class DomainPack:
     risks: Callable[..., list[dict]] | None = None     # (store, facts) -> what is most at risk, worst first
     evaluator: Callable[..., Any] | None = None        # what repairs cost, see hpu.search.Evaluator
     ingest_adapter: Callable[..., Any] | None = None   # prose to a plan
-    outcome_evaluator: Callable[..., Any] | None = None  # what really happened against what the plan said
+    outcome_evaluator: Callable[..., float | None] | None = None  # (store, facts, node, level) -> how likely the graded facts make that problem, 0..1
 
     @classmethod
     def from_directory(cls, path: Path, **parts: Any) -> "DomainPack":

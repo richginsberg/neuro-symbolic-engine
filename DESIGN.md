@@ -89,6 +89,19 @@ recomputes the hash and refuses if it differs.
 - **Gate (d)** counts Python calls with a profile hook, which is the same on every machine and can stop a rule in the middle. It also stops text or lists above a million parts.
   The limit is three million calls, or three times what the present set needs. The clock is only a backstop.
 
+## Calibration
+`Tier1Calibrator` lowers two losses by coordinate descent, with fixed steps and no randomness.
+
+- **Findings:** for each label, `(p - real)^2`, where `p` is the highest confidence of a finding of that level on the element, or 0 without one. If the pack has an `outcome_evaluator`,
+  the same again for what its graded facts expect. That is how the certainties of `derive` records, and thresholds in `params`, come within reach. For business plans it is `doubt` for an action and `risk` for a plan or objective.
+- **Costs:** the negative log-likelihood of the repair that was applied among those offered, `exp(-cost / 5)` normalised. Costs are linear in the weights, so each plan is priced once
+  per weight. A choice is left out if it was rolled back, or if its recorded utility cannot be reproduced: other weights or heuristics were in force then.
+- **Pull:** each number pays `0.25 x (move / largest move)^2`, which keeps it home unless the cases insist.
+- A number is tuned only if at least 10 cases bear on it: for a certainty or cost, cases that change when it moves; for a threshold, all cases its heuristic could speak about.
+- While trying values, only the nodes a number can matter to are judged again. That is the same incremental engine, and the backtest afterwards starts from scratch.
+
+`C-STRAIN` and `O-COVERAGE-GRADED` name their thresholds in `params` for this. They answer as before, but the `pack_hash` of the built-in set is a new one.
+
 ## Graded reasoning
 - `confidence = certainty(rule) x evidence`, where the evidence for a chained finding is its cause's confidence.
 - `degree` in 0..1. `saturate(x) = x / (1 + x)` for overruns (15% gives 0.13, 100% gives 0.5);

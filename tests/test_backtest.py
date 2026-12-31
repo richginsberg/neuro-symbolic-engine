@@ -248,6 +248,17 @@ def test_gate_d_stops_a_runaway_rule(traces, when, match):
     assert not report.passed and report.gates["d"].passed is False and match in report.gates["d"].why and sys.getprofile() is before
 
 
+def test_many_plans_share_the_edits_and_get_different_ones():
+    from hpu.metalearn.backtest import probes
+    from hpu.impact import Engine
+    hpu = HPU.from_document(shelf(3), packs=[PACK])
+    engine = Engine(hpu.store, hpu.stack.rules)
+    engine.run(full=True)
+    tried = [{str(ops[0]) for ops in probes(hpu.store, engine, {"Jar"}, 5, turn)} for turn in range(20)]
+    every = {str(ops[0]) for ops in probes(hpu.store, engine, {"Jar"}, 1000)}
+    assert all(len(t) == 5 for t in tried) and set().union(*tried) == every and len(every) > 15
+
+
 def test_gate_d_has_a_clock_as_well(traces):
     ten_plans(traces)
     slow = {"id": "X", "kind": "evaluate", "target_type": "Jar", "when": ["len([1 for a in nodes('Jar') for b in nodes('Jar') for c in nodes('Jar') for d in nodes('Jar') for e in nodes('Jar') for f in nodes('Jar') for g in nodes('Jar') for h in nodes('Jar')]) > 0"],

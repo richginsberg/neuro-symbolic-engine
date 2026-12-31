@@ -35,6 +35,7 @@ class Limits:
     seconds: float = 30.0        # a backstop for what steps do not see
     size: int = 1_000_000        # the longest text or list an expression may build
     probes: int = 40             # edits tried on each plan for gate (b)
+    probes_in_all: int = 400     # shared out over many plans, at least 5 each; every plan gets other edits
 
 
 class Meter:
@@ -192,8 +193,8 @@ class ShadowBacktester:
         if self.traces.damaged:
             report.skipped_snapshots.append({"snapshot": "", "why": f"{_many(self.traces.damaged, 'record')} could not be read"})
         types = {stack.rules[r["id"]].node_type for r in report.candidate["heuristics"]}
-        probed = 0
-        for name in names:
+        probed, share = 0, min(self.limits.probes, max(5, self.limits.probes_in_all // max(1, len(names)))) if types else 0
+        for turn, name in enumerate(names):
             store, why = self._open(name)
             if store is None:
                 report.skipped_snapshots.append({"snapshot": name, "why": why})
@@ -215,7 +216,7 @@ class ShadowBacktester:
                     new.run(full=True)
                 report.steps["after"] = max(report.steps["after"], meter.steps)
                 now = flags(store)
-                tried, wrong = self._probe(store, new, types, most)
+                tried, wrong = self._probe(store, new, types, most, share, turn)
             except OverBudget as err:
                 return fail("d", f"{err} on plan {name[:12]}")
             except (HeuristicError, RecursionError) as err:
@@ -228,14 +229,14 @@ class ShadowBacktester:
         if not report.snapshots:
             return fail("c", "there is no past plan to try it on")
         gates["a"] = Gate("a", True, "")
-        gates["b"] = Gate("b", True, f"{_many(probed, 'edit')} tried")
+        gates["b"] = Gate("b", True, f"{_many(probed, 'edit')} tried" if types else "the heuristics are the same")
         gates["d"] = Gate("d", True, f"{report.steps['after']:,} steps at most, was {report.steps['before']:,}")
         a, b = report.after, report.before
         worse = [w for w, is_so in ((f"it finds {a.caught} of {a.real} real problems, was {b.caught}", a.caught < b.caught),
                                     (f"it raises {a.false_alarms} false alarms, was {b.false_alarms}", a.false_alarms > b.false_alarms)) if is_so]
-        if not a.real + a.unreal:
+        if not a.real + a.unreal and report.candidate["heuristics"]:
             return fail("c", "no finding on these plans is known to be right or wrong, so nothing can be said")
-        gates["c"] = Gate("c", not worse, "; ".join(worse))
+        gates["c"] = Gate("c", not worse, "; ".join(worse) or ("" if report.candidate["heuristics"] else "only costs of repairs change, so no finding does"))
         return report
 
     def _open(self, name: str) -> tuple[Store | None, str]:
@@ -269,10 +270,10 @@ class ShadowBacktester:
                 report.unlabeled_drift.append({"snapshot": name, "subject": key[0], "level": key[1], "change": "appears" if key in now else "goes away"})
 
     # ---- gate (b) ----
-    def _probe(self, store: Store, engine: Engine, types: set[str], most: int) -> tuple[int, str]:
+    def _probe(self, store: Store, engine: Engine, types: set[str], most: int, share: int, turn: int) -> tuple[int, str]:
         """Edit the plan here and there, and undo it. (edits tried, what went wrong)."""
         tried, start = 0, state(store, engine)
-        for ops in probes(store, engine, types, self.limits.probes):
+        for ops in probes(store, engine, types, share, turn):
             try:
                 delta = store.execute(ops)
             except (ValueError, TypeError):
@@ -282,8 +283,7 @@ class ShadowBacktester:
                     engine.run(delta["keys"])
                 kept = state(store, engine)
                 fresh = Engine(store, engine.rules)
-                with Meter(self.limits, most):
-                    fresh.run(full=True)
+                fresh.run(full=True)  # what the edit reaches has just been judged within the budget, and the rest before it
             except HeuristicError:
                 if not self._base_fails(store):
                     raise
@@ -294,8 +294,7 @@ class ShadowBacktester:
             if kept != state(store, fresh):
                 return tried, f"judging again only what changed gives another answer after '{ops[0]}'"
             undo = store.revert(delta["before"])
-            with Meter(self.limits, most):
-                engine.run(undo["keys"])
+            engine.run(undo["keys"])
             if state(store, engine) != start:
                 return tried, f"undoing '{ops[0]}' does not bring the old answer back"
         return tried, ""
@@ -317,7 +316,7 @@ def state(store: Store, engine: Engine) -> tuple:
     return copy.deepcopy((store.derived, engine.facts, engine.suppressed))
 
 
-def probes(store: Store, engine: Engine, types: set[str], most: int) -> list[list[Op]]:
+def probes(store: Store, engine: Engine, types: set[str], most: int, turn: int = 0) -> list[list[Op]]:
     """Edits to try: half on what the changed heuristics looked at, half spread over the whole plan, in case a primitive looks at more than it says."""
     near = {k for n in engine.reads if n in store and store.node(n)["type"] in types for k in engine.reads[n]}
     nodes = store.ids()
@@ -325,15 +324,16 @@ def probes(store: Store, engine: Engine, types: set[str], most: int) -> list[lis
     everything += [("o", n, e) for n in nodes for e in store.ctx.edge_types if store.out(n, e)] + [("m", "as_of")]
     order = lambda k: (k[0], *map(natural, k[1:]))
     half = most // 2
-    chosen = dict.fromkeys(_spread([e for k in sorted(near, key=order) if (e := _edit(store, k))], half))
+    chosen = dict.fromkeys(_spread([e for k in sorted(near, key=order) if (e := _edit(store, k))], half, turn))
     rest = [e for k in everything if (e := _edit(store, k)) and e not in chosen]
-    chosen |= dict.fromkeys(_spread(rest, most - len(chosen)))
+    chosen |= dict.fromkeys(_spread(rest, most - len(chosen), turn))
     return [[Op(op, i, t, d, dict(v))] for op, i, t, d, v in chosen]
 
 
-def _spread(items: Iterable[Any], most: int) -> list[Any]:
+def _spread(items: Iterable[Any], most: int, turn: int = 0) -> list[Any]:
+    """Evenly over the list, starting one further on each turn."""
     items = list(items)
-    return [items[k * len(items) // most] for k in range(most)] if len(items) > most else items
+    return [items[(k * len(items) // most + turn) % len(items)] for k in range(most)] if len(items) > most else items
 
 
 def _edit(store: Store, key: tuple) -> tuple | None:

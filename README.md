@@ -255,11 +255,21 @@ hpu.outcome("A13", "stale", real=False, snapshot=earlier)        # what really h
 | Gate | The change... |
 |---|---|
 | a | is valid, leaves the core alone, and runs on every plan without an error |
-| b | gives the same answer step by step as from scratch, over up to 40 edits on each plan |
+| b | gives the same answer step by step as from scratch, over up to 40 edits on each plan, 400 in all |
 | c | finds no fewer real problems and raises no more false alarms, on what is known to be right or wrong |
 | d | stays within a budget of steps and time on every plan |
 
 Without a single known finding, gate c fails: nothing can be said. Findings that come or go without anybody having said which is right are listed, not scored.
+
+**`hpu calibrate --traces traces.db --out tuned.json` works out better numbers**: how certain each heuristic is, named thresholds such as when a soft limit starts to strain, and
+what repairs cost, judged by which of several offered repairs people took. It writes no rules and applies nothing. The result has to pass the same four gates before the file is written,
+and `hpu heuristics --load tuned.json` is then up to you.
+
+- With fewer than 10 cases that bear on a number, that number stays as it is.
+- In one cycle a certainty moves by 0.2 at most and stays between 0.1 and 1. A threshold or cost moves by a fifth at most. Core and locked heuristics are never touched.
+- The same traces always give the same file. The fit it reports is on the cases it was tuned on, so treat it as the best case.
+- People see the best-rated repair first and may take it for that reason. Their choices therefore favour the costs that were in force.
+- So far this has only been tried on made-up cases.
 
 ## What is checked
 

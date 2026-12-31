@@ -130,6 +130,8 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--snapshot", metavar="HASH", help="an earlier copy of the plan, for what happened since")
     c = add("backtest", "try changed heuristics on the plans in --traces; changes nothing")
     c.add_argument("file", help="heuristics, as for 'heuristics --load'")
+    c = add("calibrate", "work out better certainties, thresholds and repair costs from --traces; applies nothing")
+    c.add_argument("--out", metavar="FILE", help="write them as heuristics, if they pass the backtest")
     add("rollback", "undo a change").add_argument("change_id")
     add("history", "list changes")
     add("rules", "show the default evaluate instructions")
@@ -228,10 +230,10 @@ def run(args: argparse.Namespace) -> int:
         return 0
     if args.cmd == "heuristics" and not Path(args.db).exists() and not (args.load or args.disable or args.enable or args.reset):
         return _show_heuristics(RULES, args, out)
-    if args.cmd in ("label", "backtest") and not args.traces:
+    if args.cmd in ("label", "backtest", "calibrate") and not args.traces:
         raise StoreError("give the file with --traces, or set HPU_TRACES")
-    if args.cmd == "backtest":
-        return _backtest(args, out)
+    if args.cmd in ("backtest", "calibrate"):
+        return _learn(args, out)
     if not Path(args.db).exists():
         raise StoreError(f"no plan at {args.db}; run 'hpu init' first")
     hpu = HPU.load(args.db, actor=args.actor, trace_store=_traces(args))
@@ -310,12 +312,20 @@ def _traces(args: argparse.Namespace):
     return TraceStore.open(args.traces)
 
 
-def _backtest(args: argparse.Namespace, out) -> int:
+def _learn(args: argparse.Namespace, out) -> int:
     """Against the heuristics of the plan in --db if there is one, else the engine's own."""
     from .metalearn.backtest import ShadowBacktester
     if not Path(args.traces).exists():
         raise StoreError(f"{args.traces} does not exist")
     base = HPU.load(args.db).stack if Path(args.db).exists() else None
+    if args.cmd == "calibrate":
+        from .metalearn.calibrate import Tier1Calibrator
+        found = Tier1Calibrator(_traces(args), base).calibrate()
+        good = found.changes and found.report.passed
+        if args.out and good:
+            Path(args.out).write_text(found.to_json())
+        out(found.to_dict(), found.to_text() + (f"\n\nWrote {args.out}; use: hpu heuristics --load {args.out}" if args.out and good else ""))
+        return 0 if good or not found.changes else 1
     report = ShadowBacktester(_traces(args), base).run(args.file)
     out(report.to_dict(), report.to_text())
     return 0 if report.passed else 1
